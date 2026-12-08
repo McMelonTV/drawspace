@@ -41,7 +41,12 @@ object BucketFillEngine {
         fillBrush: BrushSpec,
         visibleWorldBounds: WorldRect? = null,
     ): BucketFillResult {
-        val fixedBounds = document.meta.canvasMode.bounds
+        val fixedBounds = when (val mode = document.meta.canvasMode) {
+            CanvasMode.Infinite -> null
+            is CanvasMode.Fixed -> mode.bounds
+            is CanvasMode.Pdf -> mode.source.pageContaining(worldX, worldY)?.bounds
+                ?: return BucketFillResult.OutsideCanvas
+        }
         if (fixedBounds != null && !fixedBounds.contains(worldX, worldY)) {
             return BucketFillResult.OutsideCanvas
         }

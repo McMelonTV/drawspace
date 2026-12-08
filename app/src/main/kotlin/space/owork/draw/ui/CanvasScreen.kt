@@ -22,11 +22,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
@@ -66,6 +70,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -122,6 +128,7 @@ fun CanvasScreen(
     onStrokesErased: (List<String>, List<Stroke>) -> Unit,
     onBucketFillRequested: (Float, Float, BrushSpec, WorldRect?) -> Unit,
     onCameraChanged: (ViewportCamera) -> Unit,
+    onPdfPageChanged: (Int) -> Unit,
     onSaveSnapshot: (String) -> Unit,
     onRestoreCheckpoint: (CheckpointInfo) -> Unit,
     onRequestCheckpointPreview: (String) -> Unit,
@@ -131,14 +138,18 @@ fun CanvasScreen(
     onSharePng: (Boolean) -> Unit,
     onSaveSvg: (Boolean) -> Unit,
     onShareSvg: (Boolean) -> Unit,
+    onSavePdf: () -> Unit,
+    onSharePdf: () -> Unit,
 ) {
     val doc = state.activeDocument ?: return
+    val pdfMode = doc.canvasMode as? CanvasMode.Pdf
     val p = LocalGlass.current
     val leftHanded = state.settings.leftHandedUi
     var surfaceRef by remember { mutableStateOf<DrawspaceSurfaceView?>(null) }
     var showDocumentModal by remember { mutableStateOf(false) }
     var showHistoryModal by remember { mutableStateOf(false) }
     var showColorPickerModal by remember { mutableStateOf(false) }
+    var showJumpPageModal by remember { mutableStateOf(false) }
     var eyedropper by remember { mutableStateOf<EyedropperState?>(null) }
 
     val latestActiveColor by rememberUpdatedState(state.activeColorArgb)
@@ -146,6 +157,7 @@ fun CanvasScreen(
     val latestOnRedo by rememberUpdatedState(onRedo)
     val latestOnToggleZen by rememberUpdatedState(onToggleZenMode)
     val latestOnSelectColor by rememberUpdatedState(onSelectColor)
+    val latestOnPdfPageChanged by rememberUpdatedState(onPdfPageChanged)
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Full-screen low-latency GLES 3.0 stylus surface
@@ -169,6 +181,8 @@ fun CanvasScreen(
                             ) = onBucketFillRequested(worldX, worldY, brush, visibleWorldBounds)
 
                             override fun onCameraChanged(camera: ViewportCamera) = onCameraChanged(camera)
+
+                            override fun onPdfPageChanged(pageIndex: Int) = latestOnPdfPageChanged(pageIndex)
 
                             override fun onTwoFingerTapUndo() {
                                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -225,6 +239,7 @@ fun CanvasScreen(
                     setSnapLineToGrid(state.snapLineToGrid)
                     setHidePattern(state.hidePatternTemporarily)
                     setDocument(doc)
+                    setPdfFile(doc.id, state.activePdfFile)
                     setBrush(state.activeBrush)
                     setEraserBrush(state.eraserBrush)
                     setEraserMode(state.eraserMode)
@@ -245,6 +260,7 @@ fun CanvasScreen(
                 view.setSnapLineToGrid(state.snapLineToGrid)
                 view.setHidePattern(state.hidePatternTemporarily)
                 view.setDocument(doc)
+                view.setPdfFile(doc.id, state.activePdfFile)
                 view.setBrush(state.activeBrush)
                 view.setEraserBrush(state.eraserBrush)
                 view.setEraserMode(state.eraserMode)
@@ -295,22 +311,27 @@ fun CanvasScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Column {
+                        Column(modifier = Modifier.widthIn(max = 220.dp)) {
                             Text(
                                 text = doc.title,
                                 color = p.text,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = (-0.15).sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             val modeText = when (val m = doc.canvasMode) {
                                 CanvasMode.Infinite -> "Infinite"
                                 is CanvasMode.Fixed -> "${m.widthPx}×${m.heightPx}"
+                                is CanvasMode.Pdf -> "PDF · ${m.source.pageCount}p"
                             }
                             Text(
                                 text = "$modeText · ${(state.cameraZoom * 100).roundToInt()}% · ${state.saveStatus}",
                                 color = p.secondary,
                                 fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Icon(
@@ -318,6 +339,50 @@ fun CanvasScreen(
                             contentDescription = "Document and canvas options",
                             tint = p.secondary,
                             modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            // Top-center: Compact page navigator for multi-page PDF documents
+            if (pdfMode != null && pdfMode.source.pageCount > 1) {
+                val pageCount = pdfMode.source.pageCount
+                val currentPage = state.currentPdfPageIndex.coerceIn(0, pageCount - 1)
+                GlassPill(shape = CircleShape) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 5.dp),
+                    ) {
+                        GlassIconButton(
+                            icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                            contentDescription = "Previous page",
+                            enabled = currentPage > 0,
+                            subtle = true,
+                            size = 32.dp,
+                            onClick = { surfaceRef?.jumpToPdfPage(currentPage - 1) },
+                        )
+                        Text(
+                            text = "${currentPage + 1} / $pageCount",
+                            color = p.text,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { showJumpPageModal = true },
+                                )
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                        GlassIconButton(
+                            icon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = "Next page",
+                            enabled = currentPage < pageCount - 1,
+                            subtle = true,
+                            size = 32.dp,
+                            onClick = { surfaceRef?.jumpToPdfPage(currentPage + 1) },
                         )
                     }
                 }
@@ -380,7 +445,7 @@ fun CanvasScreen(
                         )
                     }
 
-                    if (doc.meta.background.pattern != BackgroundPattern.BLANK) {
+                    if (pdfMode == null && doc.meta.background.pattern != BackgroundPattern.BLANK) {
                         GlassIconButton(
                             icon = if (state.hidePatternTemporarily) Icons.Outlined.GridOff else Icons.Outlined.GridOn,
                             contentDescription = if (state.hidePatternTemporarily) "Show background pattern" else "Hide background pattern temporarily",
@@ -747,8 +812,48 @@ fun CanvasScreen(
             onSharePng = onSharePng,
             onSaveSvg = onSaveSvg,
             onShareSvg = onShareSvg,
+            onSavePdf = onSavePdf,
+            onSharePdf = onSharePdf,
             onOpenSettings = onOpenSettings,
         )
+    }
+
+    if (showJumpPageModal && pdfMode != null) {
+        val pageCount = pdfMode.source.pageCount
+        var pageInput by remember(state.currentPdfPageIndex) {
+            mutableStateOf((state.currentPdfPageIndex + 1).toString())
+        }
+        GlassModal(
+            title = "Jump to Page",
+            subtitle = "Enter a page number from 1 to $pageCount",
+            onDismiss = { showJumpPageModal = false },
+            maxWidth = 360.dp,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                GlassTextField(
+                    value = pageInput,
+                    onValueChange = { pageInput = it.filter(Char::isDigit) },
+                    placeholder = "1",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                ) {
+                    GlassButton(label = "Cancel", onClick = { showJumpPageModal = false })
+                    GlassButton(
+                        label = "Go",
+                        primary = true,
+                        onClick = {
+                            val target = (pageInput.toIntOrNull() ?: 1).coerceIn(1, pageCount) - 1
+                            showJumpPageModal = false
+                            surfaceRef?.jumpToPdfPage(target)
+                        },
+                    )
+                }
+            }
+        }
     }
 
     if (showColorPickerModal) {

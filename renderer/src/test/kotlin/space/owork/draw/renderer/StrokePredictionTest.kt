@@ -293,4 +293,18 @@ class StrokePredictionTest {
         }
         assertEquals(40f, capX, 0.01f)
     }
+
+    @Test
+    fun singlePointDotBuildsValidQuadForAllFreehandTools() {
+        val pt = StrokePoint(120f, -45f, pressure = 0.8f)
+        for (tool in listOf(ToolType.PEN, ToolType.PENCIL, ToolType.MARKER, ToolType.LINE)) {
+            val brush = BrushSpec.defaultFor(tool)
+            val verts = StrokeMeshBuilder.buildRibbon(brush, listOf(pt))
+            assertEquals("Expected 4-vertex dot quad for $tool", 4 * StrokeMeshBuilder.FLOATS_PER_VERTEX, verts.size)
+            assertTrue("Expected finite vertices for $tool", verts.all { it.isFinite() })
+            // Half-width metadata (index 6) and alpha (index 7) should be strictly positive.
+            assertTrue(verts[6] > 0f)
+            assertTrue(verts[7] > 0f)
+        }
+    }
 }

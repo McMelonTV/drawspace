@@ -154,24 +154,31 @@ internal class StylusInputRouter(
     fun onTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
 
-        // Any time 2+ finger touches appear (and stylus isn't actively drawing), route to navigation/tap
-        if (event.pointerCount >= 2 && !activeToolIsStylus && !isEyedropping) {
+        // If a stylus lands while a palm/finger is already resting (including during multi-touch nav),
+        // preempt navigation / palm stroke immediately so stylus taps and strokes are never swallowed.
+        if (action == MotionEvent.ACTION_POINTER_DOWN && !activeToolIsStylus && !isEyedropping) {
+            val idx = event.actionIndex
+            val toolType = event.getToolType(idx)
+            val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+            if (isStylus) {
+                disarmEyedropperHold()
+                if (isNavigating) {
+                    resetNavigationState()
+                } else {
+                    cancelActiveStroke()
+                }
+                startStylusOrFingerDown(event, pointerIndex = idx, isStylus = true, toolType = toolType)
+                return true
+            }
+        }
+
+        // Any time 2+ finger touches appear (and stylus isn't present or actively drawing), route to navigation/tap
+        if (event.pointerCount >= 2 && !activeToolIsStylus && !isEyedropping && !hasStylusPointer(event)) {
             handleMultiTouchNavigation(event)
             return true
         }
 
         if (isNavigating) {
-            // If a stylus lands while a palm/finger is resting, cancel nav and start stylus immediately
-            if (action == MotionEvent.ACTION_POINTER_DOWN) {
-                val idx = event.actionIndex
-                val toolType = event.getToolType(idx)
-                val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
-                if (isStylus) {
-                    resetNavigationState()
-                    startStylusOrFingerDown(event, pointerIndex = idx, isStylus = true, toolType = toolType)
-                    return true
-                }
-            }
             handleMultiTouchNavigation(event)
             return true
         }
@@ -206,15 +213,7 @@ internal class StylusInputRouter(
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
-                val idx = event.actionIndex
-                val toolType = event.getToolType(idx)
-                val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
-                // If a palm touched first and then the stylus lands, cancel the palm and start stylus stroke.
-                if (isStylus && !activeToolIsStylus) {
-                    disarmEyedropperHold()
-                    cancelActiveStroke()
-                    startStylusOrFingerDown(event, pointerIndex = idx, isStylus = true, toolType = toolType)
-                }
+                // Stylus landing while a palm/finger is resting is handled above; ignore extra finger touches while stylus draws.
                 return true
             }
 
@@ -538,7 +537,7 @@ internal class StylusInputRouter(
             appendHistoricalAndCurrent(event, pointerIndex, recordForPrediction = false)
             if (brush != null && activePoints.isNotEmpty()) {
                 val refined = StrokeSmoother.refine(
-                    rawPoints = activePoints,
+                    rawPoints = activePoints.toList(),
                     level = callbacks.currentSmoothing(),
                     roundTurnsAndEnds = callbacks.roundTurnsAndEnds(),
                 )
@@ -857,7 +856,22 @@ internal class StylusInputRouter(
         val minDist = 1.25f / callbacks.currentCamera().zoom.coerceAtLeast(0.05f)
         if (hypot(smoothed.x - last.x, smoothed.y - last.y) >= minDist) {
             activePoints.add(smoothed)
+        } else if (activePoints.size == 1 && point.pressure > last.pressure) {
+            // Preserve peak tap pressure for stationary single-dot strokes instead of sticking at light touchdown pressure.
+            activePoints[0] = last.copy(
+                pressure = point.pressure,
+                tilt = point.tilt,
+                orientation = point.orientation,
+            )
         }
+    }
+
+    private fun hasStylusPointer(event: MotionEvent): Boolean {
+        for (i in 0 until event.pointerCount) {
+            val tt = event.getToolType(i)
+            if (tt == MotionEvent.TOOL_TYPE_STYLUS || tt == MotionEvent.TOOL_TYPE_ERASER) return true
+        }
+        return false
     }
 
     private fun sanitizePressure(raw: Float): Float =

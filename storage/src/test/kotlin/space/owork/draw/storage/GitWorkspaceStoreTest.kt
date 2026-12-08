@@ -13,6 +13,7 @@ import space.owork.draw.engine.CanvasMode
 import space.owork.draw.engine.CommandStack
 import space.owork.draw.engine.DocumentCommand
 import space.owork.draw.engine.PartialEraser
+import space.owork.draw.engine.PdfSourceInfo
 import space.owork.draw.engine.Stroke
 import space.owork.draw.engine.StrokePoint
 import space.owork.draw.engine.ToolType
@@ -283,6 +284,66 @@ class GitWorkspaceStoreTest {
             reopened = stack.redo(reopened)!!.first
             assertEquals(fragments.map { it.id }.toSet(), reopened.visibleStrokes().map { it.id }.toSet())
             assertTrue(store.verifyIntegrity())
+        }
+    }
+
+    @Test
+    fun `imported pdf persists in bare git repo, survives annotation checkpoints, and rematerializes cache`() = runTest {
+        val dir = tempFolder.newFolder("ws_pdf")
+        val samplePdf = tempFolder.newFile("sample.pdf").apply {
+            writeBytes("%PDF-1.4\n%fake-pdf-payload-for-git-blob-test\n%%EOF\n".encodeToByteArray())
+        }
+        val expectedBytes = samplePdf.readBytes()
+        val pdfSource = PdfSourceInfo.buildVerticalLayout(
+            originalFileName = "sample.pdf",
+            pageSizesPt = listOf(595f to 842f, 595f to 842f),
+        )
+        val docId: String
+
+        GitWorkspaceStore(dir).use { store ->
+            store.initialize()
+            val imported = store.importPdfDocument(
+                title = "Sample Paper",
+                pdfFile = samplePdf,
+                pdfSource = pdfSource,
+            )
+            docId = imported.id
+            val mode = imported.canvasMode as CanvasMode.Pdf
+            assertEquals(2, mode.source.pageCount)
+
+            // Annotate on top of the PDF and checkpoint
+            val layerId = imported.primaryStrokeLayer().id
+            val highlight = Stroke(
+                id = Ulid.next(),
+                brush = BrushSpec.defaultFor(ToolType.MARKER, 0xFFE3A72F.toInt()),
+                points = listOf(StrokePoint(100f, 200f), StrokePoint(600f, 200f)),
+            )
+            val (annotated, delta) = DocumentCommand.AddStroke(layerId, highlight).apply(imported)
+            store.flushDelta(docId, delta)
+            store.checkpoint(annotated, label = "Highlighted key paragraph", isNamedSnapshot = true)
+
+            val resolved = store.resolveDocumentAsset(docId, mode.source.assetName)
+            assertTrue(resolved != null && resolved.exists())
+            assertTrue(expectedBytes.contentEquals(resolved!!.readBytes()))
+
+            // Wipe the local cache directory and verify Git re-materializes the PDF seamlessly
+            assertTrue(File(dir, "cache").deleteRecursively())
+            val rematerialized = store.resolveDocumentAsset(docId, mode.source.assetName)
+            assertTrue(rematerialized != null && rematerialized.exists())
+            assertTrue(expectedBytes.contentEquals(rematerialized!!.readBytes()))
+            assertTrue(store.verifyIntegrity())
+
+            // Verify canonical git fsck passes
+            val fsck = ProcessBuilder("git", "--git-dir", File(dir, "repo.git").absolutePath, "fsck", "--full", "--strict")
+                .redirectErrorStream(true)
+                .start()
+            val fsckOut = fsck.inputStream.bufferedReader().readText()
+            assertEquals("git fsck failed:\n$fsckOut", 0, fsck.waitFor())
+
+            // Deleting the PDF document cleans up both Git entries and cached asset
+            store.deleteDocument(docId)
+            assertEquals(null, store.resolveDocumentAsset(docId, mode.source.assetName))
+            assertTrue(!File(dir, "cache/assets/$docId").exists())
         }
     }
 }

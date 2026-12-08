@@ -32,6 +32,15 @@ sealed interface CanvasMode {
         override val bounds: WorldRect
             get() = WorldRect(0f, 0f, widthPx.toFloat(), heightPx.toFloat())
     }
+
+    @Serializable
+    @SerialName("pdf")
+    data class Pdf(
+        val source: PdfSourceInfo,
+    ) : CanvasMode {
+        override val bounds: WorldRect?
+            get() = source.totalBounds()
+    }
 }
 
 data class CanvasPreset(

@@ -16,13 +16,13 @@ object StrokeSmoother {
         level: StrokeSmoothingLevel,
         roundTurnsAndEnds: Boolean,
     ): List<StrokePoint> {
-        if (rawPoints.size <= 2) return rawPoints
-        var pts = rawPoints
+        if (rawPoints.size <= 2) return rawPoints.toList()
+        var pts: List<StrokePoint> = rawPoints
 
         if (roundTurnsAndEnds) {
             pts = trimEndpointHooks(pts)
         }
-        if (pts.size <= 2) return pts
+        if (pts.size <= 2) return pts.toList()
 
         val chaikinPasses = when (level) {
             StrokeSmoothingLevel.OFF -> if (roundTurnsAndEnds) 1 else 0
@@ -45,7 +45,7 @@ object StrokeSmoother {
             pts = smoothPressure(pts)
         }
 
-        return pts
+        return if (pts === rawPoints) pts.toList() else pts
     }
 
     /**
@@ -71,7 +71,7 @@ object StrokeSmoother {
                 end--
             }
         }
-        return if (start == 0 && end == points.lastIndex) points else points.subList(start, end + 1)
+        return if (start == 0 && end == points.lastIndex) points else ArrayList(points.subList(start, end + 1))
     }
 
     private fun deduplicateClosePoints(points: List<StrokePoint>, minDist: Float): List<StrokePoint> {

@@ -15,12 +15,33 @@ object ColorSampler {
         appTheme: AppTheme,
         extraRadiusWorld: Float = 0f,
     ): Int {
-        val fixedBounds = document.meta.canvasMode.bounds
-        val insideArtboard = fixedBounds == null || fixedBounds.contains(worldX, worldY)
-        val baseArgb = if (insideArtboard) {
-            document.meta.background.resolvePaperArgb(appTheme)
-        } else {
-            document.meta.background.resolveSurroundArgb(appTheme)
+        val baseArgb: Int
+        val insideArtboard: Boolean
+        when (val mode = document.meta.canvasMode) {
+            CanvasMode.Infinite -> {
+                insideArtboard = true
+                baseArgb = document.meta.background.resolvePaperArgb(appTheme)
+            }
+
+            is CanvasMode.Fixed -> {
+                insideArtboard = mode.bounds.contains(worldX, worldY)
+                baseArgb = if (insideArtboard) {
+                    document.meta.background.resolvePaperArgb(appTheme)
+                } else {
+                    document.meta.background.resolveSurroundArgb(appTheme)
+                }
+            }
+
+            is CanvasMode.Pdf -> {
+                val onPage = mode.source.pageContaining(worldX, worldY) != null
+                // Annotations may also extend into margins around PDF pages, so still sample strokes outside pages.
+                insideArtboard = true
+                baseArgb = if (onPage) {
+                    0xFFFFFFFF.toInt()
+                } else {
+                    document.meta.background.resolveSurroundArgb(appTheme)
+                }
+            }
         }
 
         if (!insideArtboard) {

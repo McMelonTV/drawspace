@@ -1,12 +1,16 @@
 package space.owork.draw.renderer
 
 import android.opengl.GLES30
+import android.opengl.GLUtils
 import android.opengl.Matrix
 import space.owork.draw.engine.AntiAliasingMode
 import space.owork.draw.engine.AppTheme
 import space.owork.draw.engine.BackgroundPattern
 import space.owork.draw.engine.BrushSpec
+import space.owork.draw.engine.CanvasMode
 import space.owork.draw.engine.Document
+import space.owork.draw.engine.PdfPageLayout
+import space.owork.draw.engine.PdfSourceInfo
 import space.owork.draw.engine.Stroke
 import space.owork.draw.engine.ToolType
 import space.owork.draw.engine.ViewportCamera
@@ -15,6 +19,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -32,6 +37,7 @@ internal class DrawspaceGlEngine {
     private var backdropProgram = 0
     private var blitProgram = 0
     private var cursorProgram = 0
+    private var pdfPageProgram = 0
     private var initialized = false
     private var maxTextureSize = 4096
 
@@ -70,6 +76,15 @@ internal class DrawspaceGlEngine {
     private var uBlitTexture = -1
     private var uBlitTexelSize = -1
 
+    // PDF page textured sheet uniforms
+    private var uPdfMvp = -1
+    private var uPdfBounds = -1
+    private var uPdfPadWorld = -1
+    private var uPdfZoom = -1
+    private var uPdfHasTexture = -1
+    private var uPdfTexture = -1
+    private var uPdfIsDarkSurround = -1
+
     private var quadVbo = 0
     private var dynamicStrokeVbo = 0
     private var dynamicVboCapacityFloats = 0
@@ -78,6 +93,8 @@ internal class DrawspaceGlEngine {
         .order(ByteOrder.nativeOrder())
         .asFloatBuffer()
     private val strokeCache = LinkedHashMap<String, CachedVbo>()
+    private var activePdfDocId: String? = null
+    private val pdfTextureCache = LinkedHashMap<Int, CachedPdfTexture>(16, 0.75f, true)
 
     // Optional supersampled offscreen FBO (allocated lazily only for ULTRA AA)
     private var ssFbo = 0
@@ -97,6 +114,11 @@ internal class DrawspaceGlEngine {
         val bounds: WorldRect,
     )
 
+    private class CachedPdfTexture(
+        val texId: Int,
+        var bucketIndex: Int,
+    )
+
     fun ensureInitialized() {
         if (initialized) return
         val maxTex = IntArray(1)
@@ -107,6 +129,7 @@ internal class DrawspaceGlEngine {
         backdropProgram = linkProgram(BACKDROP_VERTEX_SHADER, BACKDROP_FRAGMENT_SHADER)
         blitProgram = linkProgram(BLIT_VERTEX_SHADER, BLIT_FRAGMENT_SHADER)
         cursorProgram = linkProgram(CURSOR_VERTEX_SHADER, CURSOR_FRAGMENT_SHADER)
+        pdfPageProgram = linkProgram(PDF_PAGE_VERTEX_SHADER, PDF_PAGE_FRAGMENT_SHADER)
 
         uCursorMvp = GLES30.glGetUniformLocation(cursorProgram, "uMvp")
         uCursorCenter = GLES30.glGetUniformLocation(cursorProgram, "uCenter")
@@ -139,6 +162,14 @@ internal class DrawspaceGlEngine {
         uBlitTexture = GLES30.glGetUniformLocation(blitProgram, "uTex")
         uBlitTexelSize = GLES30.glGetUniformLocation(blitProgram, "uTexelSize")
 
+        uPdfMvp = GLES30.glGetUniformLocation(pdfPageProgram, "uMvp")
+        uPdfBounds = GLES30.glGetUniformLocation(pdfPageProgram, "uPageBounds")
+        uPdfPadWorld = GLES30.glGetUniformLocation(pdfPageProgram, "uPadWorld")
+        uPdfZoom = GLES30.glGetUniformLocation(pdfPageProgram, "uZoom")
+        uPdfHasTexture = GLES30.glGetUniformLocation(pdfPageProgram, "uHasTexture")
+        uPdfTexture = GLES30.glGetUniformLocation(pdfPageProgram, "uPageTex")
+        uPdfIsDarkSurround = GLES30.glGetUniformLocation(pdfPageProgram, "uIsDarkSurround")
+
         val vbos = IntArray(2)
         GLES30.glGenBuffers(2, vbos, 0)
         quadVbo = vbos[0]
@@ -170,6 +201,7 @@ internal class DrawspaceGlEngine {
         destFrameBufferId: Int,
         bufferTransform: FloatArray,
         document: Document,
+        pdfSession: PdfPageSession?,
         pendingStrokes: List<Stroke>,
         pendingErasedIds: Set<String>,
         camera: ViewportCamera,
@@ -195,6 +227,7 @@ internal class DrawspaceGlEngine {
                 pixelScale = scaleX,
                 bufferTransform = bufferTransform,
                 document = document,
+                pdfSession = pdfSession,
                 pendingStrokes = pendingStrokes,
                 pendingErasedIds = pendingErasedIds,
                 camera = camera,
@@ -231,6 +264,7 @@ internal class DrawspaceGlEngine {
                 pixelScale = 1f,
                 bufferTransform = bufferTransform,
                 document = document,
+                pdfSession = pdfSession,
                 pendingStrokes = pendingStrokes,
                 pendingErasedIds = pendingErasedIds,
                 camera = camera,
@@ -251,6 +285,7 @@ internal class DrawspaceGlEngine {
         pixelScale: Float,
         bufferTransform: FloatArray,
         document: Document,
+        pdfSession: PdfPageSession?,
         pendingStrokes: List<Stroke>,
         pendingErasedIds: Set<String>,
         camera: ViewportCamera,
@@ -269,6 +304,23 @@ internal class DrawspaceGlEngine {
         )
 
         drawBackdrop(bufferWidth, bufferHeight, pixelScale, bufferTransform, document, camera, appTheme, hidePattern)
+
+        val mvp = computeWorldMvp(bufferWidth, bufferHeight, bufferTransform, camera)
+        val visibleWorld = camera.visibleWorldBounds(logicalWidth.toFloat(), logicalHeight.toFloat())
+        val pdfMode = document.meta.canvasMode as? CanvasMode.Pdf
+        if (pdfMode != null) {
+            drawPdfPages(
+                documentId = document.id,
+                pdfSource = pdfMode.source,
+                pdfSession = pdfSession,
+                mvp = mvp,
+                visibleWorld = visibleWorld,
+                effectiveZoom = camera.zoom * pixelScale,
+                isDarkSurround = document.meta.background.effectiveTheme(appTheme) != AppTheme.LIGHT,
+            )
+        } else if (pdfTextureCache.isNotEmpty()) {
+            clearPdfTextures()
+        }
 
         val docStrokes = document.visibleStrokes()
         val strokes = if (pendingStrokes.isEmpty() && pendingErasedIds.isEmpty()) {
@@ -289,9 +341,7 @@ internal class DrawspaceGlEngine {
         for (s in strokes) activeIds.add(s.id)
         pruneStaleCache(activeIds)
 
-        val mvp = computeWorldMvp(bufferWidth, bufferHeight, bufferTransform, camera)
-        val visibleWorld = camera.visibleWorldBounds(logicalWidth.toFloat(), logicalHeight.toFloat())
-        val docBounds = document.meta.canvasMode.bounds
+        val docBounds = if (pdfMode != null) null else document.meta.canvasMode.bounds
 
         GLES30.glUseProgram(strokeProgram)
         GLES30.glUniformMatrix4fv(uStrokeMvp, 1, false, mvp, 0)
@@ -439,9 +489,21 @@ internal class DrawspaceGlEngine {
         strokeCache.clear()
     }
 
+    fun clearPdfTextures() {
+        if (pdfTextureCache.isNotEmpty()) {
+            val ids = IntArray(pdfTextureCache.size)
+            var i = 0
+            for (entry in pdfTextureCache.values) ids[i++] = entry.texId
+            GLES30.glDeleteTextures(ids.size, ids, 0)
+            pdfTextureCache.clear()
+        }
+        activePdfDocId = null
+    }
+
     fun release() {
         if (!initialized) return
         clearCache()
+        clearPdfTextures()
         releaseSupersampleTarget()
         val vbos = intArrayOf(quadVbo, dynamicStrokeVbo)
         GLES30.glDeleteBuffers(2, vbos, 0)
@@ -449,6 +511,7 @@ internal class DrawspaceGlEngine {
         if (backdropProgram != 0) GLES30.glDeleteProgram(backdropProgram)
         if (blitProgram != 0) GLES30.glDeleteProgram(blitProgram)
         if (cursorProgram != 0) GLES30.glDeleteProgram(cursorProgram)
+        if (pdfPageProgram != 0) GLES30.glDeleteProgram(pdfPageProgram)
         initialized = false
     }
 
@@ -530,8 +593,17 @@ internal class DrawspaceGlEngine {
     ) {
         val bg = document.meta.background
         val effectiveTheme = bg.effectiveTheme(appTheme)
-        val paperArgb = bg.resolvePaperArgb(appTheme)
         val surroundArgb = bg.resolveSurroundArgb(appTheme)
+        if (document.meta.canvasMode is CanvasMode.Pdf) {
+            val r = ((surroundArgb ushr 16) and 0xFF) / 255f
+            val g = ((surroundArgb ushr 8) and 0xFF) / 255f
+            val b = (surroundArgb and 0xFF) / 255f
+            GLES30.glClearColor(r, g, b, 1f)
+            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            return
+        }
+
+        val paperArgb = bg.resolvePaperArgb(appTheme)
         val patternArgb = bg.resolvePatternArgb(appTheme)
 
         GLES30.glUseProgram(backdropProgram)
@@ -573,6 +645,168 @@ internal class DrawspaceGlEngine {
         GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 8, 0)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
         GLES30.glDisableVertexAttribArray(0)
+    }
+
+    private fun drawPdfPages(
+        documentId: String,
+        pdfSource: PdfSourceInfo,
+        pdfSession: PdfPageSession?,
+        mvp: FloatArray,
+        visibleWorld: WorldRect,
+        effectiveZoom: Float,
+        isDarkSurround: Boolean,
+    ) {
+        if (activePdfDocId != documentId) {
+            clearPdfTextures()
+            activePdfDocId = documentId
+        }
+
+        // Upload any bitmaps rendered asynchronously by PdfPageSession and recycle CPU copies immediately.
+        if (pdfSession != null && pdfSession.documentId == documentId) {
+            val ready = pdfSession.pollReadyBitmaps()
+            for (item in ready) {
+                try {
+                    uploadPdfTexture(item)
+                } finally {
+                    item.bitmap.recycle()
+                }
+            }
+        }
+
+        val zoomSafe = effectiveZoom.coerceAtLeast(0.05f)
+        val desiredBucket = selectPdfResolutionBucket(zoomSafe)
+        val padWorld = 32f / zoomSafe
+
+        var firstVisible = Int.MAX_VALUE
+        var lastVisible = -1
+        val visibleIndices = HashSet<Int>()
+
+        GLES30.glUseProgram(pdfPageProgram)
+        GLES30.glUniformMatrix4fv(uPdfMvp, 1, false, mvp, 0)
+        GLES30.glUniform1f(uPdfPadWorld, padWorld)
+        GLES30.glUniform1f(uPdfZoom, zoomSafe)
+        GLES30.glUniform1f(uPdfIsDarkSurround, if (isDarkSurround) 1f else 0f)
+        GLES30.glUniform1i(uPdfTexture, 0)
+
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, quadVbo)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 8, 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+
+        for (page in pdfSource.pages) {
+            if (!page.bounds.expanded(padWorld).intersects(visibleWorld)) continue
+            val idx = page.pageIndex
+            visibleIndices.add(idx)
+            if (idx < firstVisible) firstVisible = idx
+            if (idx > lastVisible) lastVisible = idx
+
+            val cached = pdfTextureCache[idx]
+            if (pdfSession != null && pdfSession.documentId == documentId) {
+                val (reqW, reqH, clampedBucket) = computePageRenderTarget(page, desiredBucket)
+                if (cached == null || cached.bucketIndex < clampedBucket) {
+                    pdfSession.requestPage(
+                        pageIndex = idx,
+                        widthPx = reqW,
+                        heightPx = reqH,
+                        bucketIndex = clampedBucket,
+                        priority = 0,
+                    )
+                }
+            }
+
+            GLES30.glUniform4f(uPdfBounds, page.left, page.top, page.right, page.bottom)
+            if (cached != null) {
+                GLES30.glUniform1f(uPdfHasTexture, 1f)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, cached.texId)
+            } else {
+                GLES30.glUniform1f(uPdfHasTexture, 0f)
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+            }
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
+        }
+
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        GLES30.glDisableVertexAttribArray(0)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
+
+        // Prefetch immediate neighbor pages at base quality so vertical scrolling feels instant.
+        if (pdfSession != null && pdfSession.documentId == documentId && lastVisible >= 0) {
+            val prefetchBucket = min(desiredBucket, 2) // up to 1.0x world resolution
+            val neighbors = intArrayOf(firstVisible - 1, lastVisible + 1)
+            for (neighborIdx in neighbors) {
+                val neighborPage = pdfSource.pageAt(neighborIdx) ?: continue
+                if (neighborIdx in pdfTextureCache) continue
+                val (reqW, reqH, clampedBucket) = computePageRenderTarget(neighborPage, prefetchBucket)
+                pdfSession.requestPage(
+                    pageIndex = neighborIdx,
+                    widthPx = reqW,
+                    heightPx = reqH,
+                    bucketIndex = clampedBucket,
+                    priority = 1,
+                )
+            }
+        }
+
+        evictOverflowPdfTextures(pinnedIndices = visibleIndices)
+    }
+
+    private fun uploadPdfTexture(item: ReadyPdfPageBitmap) {
+        val existing = pdfTextureCache[item.pageIndex]
+        val texId = if (existing != null) {
+            if (existing.bucketIndex > item.bucketIndex) return
+            existing.bucketIndex = item.bucketIndex
+            existing.texId
+        } else {
+            val ids = IntArray(1)
+            GLES30.glGenTextures(1, ids, 0)
+            pdfTextureCache[item.pageIndex] = CachedPdfTexture(ids[0], item.bucketIndex)
+            ids[0]
+        }
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, item.bitmap, 0)
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+    }
+
+    private fun evictOverflowPdfTextures(pinnedIndices: Set<Int>) {
+        val maxKeep = max(MAX_CACHED_PDF_TEXTURES, pinnedIndices.size + 2)
+        if (pdfTextureCache.size <= maxKeep) return
+        val it = pdfTextureCache.entries.iterator()
+        while (pdfTextureCache.size > maxKeep && it.hasNext()) {
+            val (pageIndex, entry) = it.next()
+            if (pageIndex in pinnedIndices) continue
+            GLES30.glDeleteTextures(1, intArrayOf(entry.texId), 0)
+            it.remove()
+        }
+    }
+
+    private fun selectPdfResolutionBucket(effectiveZoom: Float): Int {
+        val oversampled = effectiveZoom * 1.15f
+        for (i in PDF_ZOOM_BUCKETS.indices) {
+            if (oversampled <= PDF_ZOOM_BUCKETS[i]) return i
+        }
+        return PDF_ZOOM_BUCKETS.lastIndex
+    }
+
+    private fun computePageRenderTarget(page: PdfPageLayout, desiredBucket: Int): Triple<Int, Int, Int> {
+        val maxDimLimit = min(maxTextureSize, MAX_PDF_TEXTURE_DIM)
+        val scale = PDF_ZOOM_BUCKETS[desiredBucket.coerceIn(0, PDF_ZOOM_BUCKETS.lastIndex)]
+        val rawW = (page.width * scale).roundToInt().coerceAtLeast(64)
+        val rawH = (page.height * scale).roundToInt().coerceAtLeast(64)
+        val longest = max(rawW, rawH)
+        if (longest <= maxDimLimit) {
+            return Triple(rawW, rawH, desiredBucket)
+        }
+        val down = maxDimLimit.toFloat() / longest.toFloat()
+        val outW = (rawW * down).roundToInt().coerceIn(64, maxDimLimit)
+        val outH = (rawH * down).roundToInt().coerceIn(64, maxDimLimit)
+        // Because we hit the max texture dimension ceiling, mark this as the highest possible bucket
+        // so we don't repeatedly request upgrades that clamp to the exact same size.
+        return Triple(outW, outH, PDF_ZOOM_BUCKETS.lastIndex)
     }
 
     private fun drawVbo(vboId: Int, vertexCount: Int, brush: BrushSpec) {
@@ -742,6 +976,10 @@ internal class DrawspaceGlEngine {
     }
 
     companion object {
+        private const val MAX_CACHED_PDF_TEXTURES = 8
+        private const val MAX_PDF_TEXTURE_DIM = 2880
+        private val PDF_ZOOM_BUCKETS = floatArrayOf(0.5f, 0.75f, 1.0f, 1.5f, 2.0f, 3.0f)
+
         // Reuses tessellated stroke meshes across SurfaceView detach/reattach cycles so reopening
         // a sketch skips CPU curve subdivision completely.
         private val sharedMeshCache = object : LinkedHashMap<String, FloatArray>(256, 0.75f, true) {
@@ -1060,6 +1298,58 @@ internal class DrawspaceGlEngine {
                     texture(uTex, vUv - o2)
                 ) * 0.25;
                 fragColor = c;
+            }
+        """.trimIndent()
+
+        private val PDF_PAGE_VERTEX_SHADER = """
+            #version 300 es
+            precision highp float;
+            layout(location = 0) in vec2 aCorner;
+            uniform mat4 uMvp;
+            uniform vec4 uPageBounds;
+            uniform float uPadWorld;
+            out vec2 vWorldPos;
+            void main() {
+                vec2 outerMin = uPageBounds.xy - vec2(uPadWorld);
+                vec2 outerMax = uPageBounds.zw + vec2(uPadWorld);
+                vec2 t = aCorner * 0.5 + 0.5;
+                vec2 worldPos = mix(outerMin, outerMax, t);
+                vWorldPos = worldPos;
+                gl_Position = uMvp * vec4(worldPos, 0.0, 1.0);
+            }
+        """.trimIndent()
+
+        private val PDF_PAGE_FRAGMENT_SHADER = """
+            #version 300 es
+            precision highp float;
+            in vec2 vWorldPos;
+            uniform vec4 uPageBounds;
+            uniform float uZoom;
+            uniform float uHasTexture;
+            uniform sampler2D uPageTex;
+            uniform float uIsDarkSurround;
+            out vec4 fragColor;
+            void main() {
+                bool inside = vWorldPos.x >= uPageBounds.x && vWorldPos.x <= uPageBounds.z &&
+                              vWorldPos.y >= uPageBounds.y && vWorldPos.y <= uPageBounds.w;
+                if (inside) {
+                    if (uHasTexture > 0.5) {
+                        vec2 uv = (vWorldPos - uPageBounds.xy) / max(uPageBounds.zw - uPageBounds.xy, vec2(1.0));
+                        fragColor = vec4(texture(uPageTex, uv).rgb, 1.0);
+                    } else {
+                        fragColor = vec4(1.0, 1.0, 1.0, 1.0);
+                    }
+                } else {
+                    vec2 clamped = clamp(vWorldPos, uPageBounds.xy, uPageBounds.zw);
+                    float distPx = length(vWorldPos - clamped) * uZoom;
+                    float border = (1.0 - smoothstep(0.6, 1.6, distPx)) * 0.34;
+                    vec3 borderColor = uIsDarkSurround > 0.5 ? vec3(0.45, 0.5, 0.6) : vec3(0.55, 0.58, 0.64);
+                    float shadow = exp(-distPx * 0.075) * (uIsDarkSurround > 0.5 ? 0.38 : 0.16);
+                    float alpha = clamp(max(shadow, border), 0.0, 1.0);
+                    if (alpha <= 0.004) discard;
+                    vec3 col = mix(vec3(0.0), borderColor, border / max(alpha, 1e-4));
+                    fragColor = vec4(col, alpha);
+                }
             }
         """.trimIndent()
     }

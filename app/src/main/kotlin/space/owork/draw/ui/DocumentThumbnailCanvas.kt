@@ -7,20 +7,25 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import space.owork.draw.engine.AppTheme
 import space.owork.draw.engine.BackgroundPattern
+import space.owork.draw.engine.CanvasMode
 import space.owork.draw.engine.ToolType
 import space.owork.draw.engine.WorldRect
 import space.owork.draw.storage.DocumentSummary
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Fast, theme-aware vector thumbnail renderer shared between Workspace gallery cards
@@ -31,16 +36,22 @@ fun DocumentThumbnailCanvas(
     summary: DocumentSummary,
     appTheme: AppTheme,
     modifier: Modifier = Modifier,
+    pdfCoverBitmap: ImageBitmap? = null,
     highlightStrokeIds: Set<String> = emptySet(),
     highlightColor: Color = Color(0xFF4FC3F7),
     fixedArtboardPaddingDp: Float = 12f,
     showPattern: Boolean = true,
 ) {
     val bg = summary.meta.background
-    val paperColor = Color(bg.resolvePaperArgb(appTheme))
+    val pdfMode = summary.meta.canvasMode as? CanvasMode.Pdf
+    val paperColor = if (pdfMode != null) Color.White else Color(bg.resolvePaperArgb(appTheme))
     val surroundColor = Color(bg.resolveSurroundArgb(appTheme))
     val patternColor = Color(bg.resolvePatternArgb(appTheme)).copy(alpha = (bg.opacity * 0.85f).coerceIn(0.08f, 0.55f))
-    val fixedBounds = summary.meta.canvasMode.bounds
+    val fixedBounds = when (val mode = summary.meta.canvasMode) {
+        is CanvasMode.Fixed -> mode.bounds
+        is CanvasMode.Pdf -> mode.source.firstPageBounds()
+        CanvasMode.Infinite -> null
+    }
 
     Canvas(modifier = modifier) {
         val canvasW = size.width
@@ -106,7 +117,16 @@ fun DocumentThumbnailCanvas(
             right = paperLeft + paperWidth,
             bottom = paperTop + paperHeight,
         ) {
-            if (showPattern) {
+            if (pdfMode != null && pdfCoverBitmap != null) {
+                drawImage(
+                    image = pdfCoverBitmap,
+                    dstOffset = IntOffset(paperLeft.roundToInt(), paperTop.roundToInt()),
+                    dstSize = IntSize(
+                        paperWidth.roundToInt().coerceAtLeast(1),
+                        paperHeight.roundToInt().coerceAtLeast(1),
+                    ),
+                )
+            } else if (showPattern && pdfMode == null) {
                 drawThumbnailPattern(
                     pattern = bg.pattern,
                     left = paperLeft,

@@ -27,18 +27,32 @@ object DocumentPreviewGenerator {
         val outW = (width * scale).roundToInt().coerceIn(64, maxDimensionPx)
         val outH = (height * scale).roundToInt().coerceIn(64, maxDimensionPx)
         val paperArgb = document.meta.background.resolvePaperArgb(theme)
+        val pdfMode = document.meta.canvasMode as? CanvasMode.Pdf
 
         val sb = StringBuilder(4096)
         sb.append(
             """<svg xmlns="http://www.w3.org/2000/svg" viewBox="${fmt(bounds.left)} ${fmt(bounds.top)} ${fmt(width)} ${fmt(height)}" width="$outW" height="$outH">""",
         ).append('\n')
         if (!transparentBackground) {
+            val fillHex = if (pdfMode != null) {
+                argbToHex(document.meta.background.resolveSurroundArgb(theme))
+            } else {
+                argbToHex(paperArgb)
+            }
             sb.append(
-                """  <rect x="${fmt(bounds.left)}" y="${fmt(bounds.top)}" width="${fmt(width)}" height="${fmt(height)}" fill="${argbToHex(paperArgb)}"/>""",
+                """  <rect x="${fmt(bounds.left)}" y="${fmt(bounds.top)}" width="${fmt(width)}" height="${fmt(height)}" fill="$fillHex"/>""",
             ).append('\n')
+            if (pdfMode != null) {
+                for (page in pdfMode.source.pages) {
+                    if (!page.bounds.intersects(bounds)) continue
+                    sb.append(
+                        """  <rect x="${fmt(page.left)}" y="${fmt(page.top)}" width="${fmt(page.width)}" height="${fmt(page.height)}" fill="#FFFFFF" stroke="#D0D4DC" stroke-width="2"/>""",
+                    ).append('\n')
+                }
+            }
         }
 
-        val fixedBounds = document.meta.canvasMode.bounds
+        val fixedBounds = (document.meta.canvasMode as? CanvasMode.Fixed)?.bounds
         if (fixedBounds != null) {
             sb.append(
                 """  <defs><clipPath id="artboard"><rect x="${fmt(fixedBounds.left)}" y="${fmt(fixedBounds.top)}" width="${fmt(fixedBounds.width)}" height="${fmt(fixedBounds.height)}"/></clipPath></defs>""",
@@ -72,6 +86,10 @@ object DocumentPreviewGenerator {
         val modeLabel = when (val mode = meta.canvasMode) {
             CanvasMode.Infinite -> "Infinite Canvas"
             is CanvasMode.Fixed -> "${mode.widthPx} × ${mode.heightPx} px (${mode.dpi} DPI)"
+            is CanvasMode.Pdf -> {
+                val count = mode.source.pageCount
+                "PDF Document ($count page${if (count == 1) "" else "s"} · `${mode.source.originalFileName}`)"
+            }
         }
         val strokeCount = document.visibleStrokes().size
         val updatedIso = formatIsoUtc(meta.updatedAtMs)
@@ -120,6 +138,7 @@ object DocumentPreviewGenerator {
                     val mode = when (val m = doc.canvasMode) {
                         CanvasMode.Infinite -> "Infinite"
                         is CanvasMode.Fixed -> "${m.widthPx}×${m.heightPx}"
+                        is CanvasMode.Pdf -> "PDF · ${m.source.pageCount}p"
                     }
                     val safeTitle = doc.title.replace("|", "\\|")
                     appendLine(
@@ -229,7 +248,16 @@ object DocumentPreviewGenerator {
     }
 
     private fun resolvePreviewBounds(document: Document): WorldRect {
-        document.meta.canvasMode.bounds?.let { return it }
+        when (val mode = document.meta.canvasMode) {
+            is CanvasMode.Fixed -> return mode.bounds
+            is CanvasMode.Pdf -> {
+                // For multi-page PDFs, preview the first page (expanded slightly for surround) so the
+                // aspect ratio stays readable on GitHub instead of becoming a tiny 1px-wide vertical strip.
+                val first = mode.source.firstPageBounds()
+                if (first != null) return first.expanded(24f)
+            }
+            CanvasMode.Infinite -> Unit
+        }
         val content = document.contentBounds()
         if (content != null && !content.isEmpty) {
             val pad = max(max(content.width, content.height) * 0.08f, 48f)

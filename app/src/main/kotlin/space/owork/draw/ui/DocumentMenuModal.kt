@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.ScreenRotationAlt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
@@ -94,9 +95,12 @@ fun DocumentMenuModal(
     onSharePng: (transparentBackground: Boolean) -> Unit,
     onSaveSvg: (transparentBackground: Boolean) -> Unit,
     onShareSvg: (transparentBackground: Boolean) -> Unit,
+    onSavePdf: () -> Unit,
+    onSharePdf: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val p = LocalGlass.current
+    val pdfMode = doc.canvasMode as? CanvasMode.Pdf
     var activeTab by remember { mutableStateOf(DocumentModalTab.ACTIONS) }
     var editingTitle by remember { mutableStateOf(false) }
     var draftTitle by remember(doc.title) {
@@ -119,6 +123,10 @@ fun DocumentMenuModal(
     val modeLabel = when (val m = doc.canvasMode) {
         CanvasMode.Infinite -> "Infinite Canvas"
         is CanvasMode.Fixed -> "${m.widthPx} × ${m.heightPx} px · ${m.dpi} DPI"
+        is CanvasMode.Pdf -> {
+            val count = m.source.pageCount
+            "PDF Document · $count page${if (count == 1) "" else "s"}"
+        }
     }
 
     Dialog(
@@ -155,6 +163,7 @@ fun DocumentMenuModal(
                     DocumentThumbnailCanvas(
                         summary = summary,
                         appTheme = state.appTheme,
+                        pdfCoverBitmap = state.pdfThumbnails[doc.id],
                         showPattern = false,
                         fixedArtboardPaddingDp = 8f,
                         modifier = Modifier.fillMaxSize(),
@@ -309,7 +318,7 @@ fun DocumentMenuModal(
                             )
                             GlassMenuRow(
                                 title = "Export & Share",
-                                detail = "PNG · SVG",
+                                detail = if (pdfMode != null) "PDF · PNG · SVG" else "PNG · SVG",
                                 icon = Icons.Outlined.Share,
                                 onClick = { activeTab = DocumentModalTab.EXPORT },
                             )
@@ -354,7 +363,7 @@ fun DocumentMenuModal(
                             val bg = doc.meta.background
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    GlassSectionLabel("Canvas Theme")
+                                    GlassSectionLabel(if (pdfMode != null) "Surround Theme" else "Canvas Theme")
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -378,6 +387,14 @@ fun DocumentMenuModal(
                                     }
                                 }
 
+                                if (pdfMode != null) {
+                                    Text(
+                                        text = "Source file: ${pdfMode.source.originalFileName} · ${pdfMode.source.pageCount} page${if (pdfMode.source.pageCount == 1) "" else "s"}. PDF pages always render with their original colors.",
+                                        color = p.secondary,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 18.sp,
+                                    )
+                                } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     GlassSectionLabel("Paper Tint")
                                     Row(
@@ -507,13 +524,42 @@ fun DocumentMenuModal(
                                         )
                                     }
                                 }
+                                }
                             }
                         }
 
                         DocumentModalTab.EXPORT -> {
                             val bgDetail = if (exportTransparent) "Transparent" else "With paper"
-                            val pngSizeDetail = if (doc.canvasMode is CanvasMode.Fixed) "Full res" else "Up to 2560px"
+                            val pngSizeDetail = when (doc.canvasMode) {
+                                is CanvasMode.Fixed -> "Full res"
+                                is CanvasMode.Pdf -> "Page ${state.currentPdfPageIndex + 1}"
+                                CanvasMode.Infinite -> "Up to 2560px"
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (pdfMode != null) {
+                                    val count = pdfMode.source.pageCount
+                                    GlassSectionLabel("Annotated PDF · $count page${if (count == 1) "" else "s"}")
+                                    GlassMenuRow(
+                                        title = "Save Annotated PDF…",
+                                        detail = "All pages",
+                                        icon = Icons.Outlined.PictureAsPdf,
+                                        onClick = {
+                                            onDismiss()
+                                            onSavePdf()
+                                        },
+                                    )
+                                    GlassMenuRow(
+                                        title = "Share Annotated PDF",
+                                        detail = "PDF",
+                                        icon = Icons.Outlined.Share,
+                                        onClick = {
+                                            onDismiss()
+                                            onSharePdf()
+                                        },
+                                    )
+                                    GlassDivider(Modifier.padding(vertical = 2.dp))
+                                }
+
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()

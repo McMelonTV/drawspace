@@ -3,6 +3,8 @@ package space.owork.draw
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import space.owork.draw.engine.AppSettings
 import space.owork.draw.engine.AppTheme
+import space.owork.draw.engine.BackgroundPattern
 import space.owork.draw.engine.BrushSpec
 import space.owork.draw.engine.BucketFillEngine
 import space.owork.draw.engine.BucketFillResult
@@ -36,7 +39,7 @@ import space.owork.draw.engine.Stroke
 import space.owork.draw.engine.ToolType
 import space.owork.draw.engine.ViewportCamera
 import space.owork.draw.engine.WorldRect
-import space.owork.draw.renderer.DocumentPngExporter
+import space.owork.draw.renderer.PdfFileTools
 import space.owork.draw.storage.CheckpointInfo
 import space.owork.draw.storage.DocumentSummary
 import space.owork.draw.storage.GitWorkspaceStore
@@ -46,11 +49,15 @@ import java.io.File
 
 data class AppUiState(
     val isLoading: Boolean = true,
+    val isImportingPdf: Boolean = false,
     val showSettings: Boolean = false,
     val settings: AppSettings = AppSettings(),
     val documents: List<DocumentSummary> = emptyList(),
     val variations: List<VariationInfo> = emptyList(),
     val activeDocument: Document? = null,
+    val activePdfFile: File? = null,
+    val currentPdfPageIndex: Int = 0,
+    val pdfThumbnails: Map<String, ImageBitmap> = emptyMap(),
     val activeTool: ToolType = ToolType.PEN,
     val activeColorArgb: Int = DEFAULT_DARK_INK,
     val toolBrushes: Map<ToolType, BrushSpec> = defaultToolBrushes(),
@@ -99,12 +106,15 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val prefs = application.getSharedPreferences("drawspace_prefs", Context.MODE_PRIVATE)
     private val workspaceDir = File(application.filesDir, "workspaces/default")
     private val exportDir = File(application.filesDir, "exports")
+    private val importStagingDir = File(application.cacheDir, "pdf_import_staging")
     private val store: WorkspaceStore = GitWorkspaceStore(workspaceDir)
 
     private val commandStack = CommandStack()
     private val pendingDeltas = ArrayList<DocumentDelta>()
     private val inFlightPreviewIds = HashSet<String>()
+    private val inFlightPdfThumbnailIds = HashSet<String>()
     private val sessionDocuments = HashMap<String, Document>()
+    private val resolvedPdfFiles = HashMap<String, File>()
     private var strokesSinceCheckpoint = 0
     private var hasDirtyBackground = false
     private var walFlushJob: Job? = null
@@ -126,14 +136,12 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            store.initialize()
-            val savedPalette = store.loadWorkspacePalette()
-            _uiState.update { it.copy(palette = savedPalette) }
-            refreshWorkspace()
-            _uiState.update { it.copy(isLoading = false) }
-        }
+    private val initJob: Job = viewModelScope.launch {
+        store.initialize()
+        val savedPalette = store.loadWorkspacePalette()
+        _uiState.update { it.copy(palette = savedPalette) }
+        refreshWorkspace()
+        _uiState.update { it.copy(isLoading = false) }
     }
 
     fun openSettings() {
@@ -191,6 +199,87 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             val history = store.listHistory(doc.id)
             _uiState.update { st -> if (st.activeDocument?.id == doc.id) st.copy(history = history) else st }
         }
+    }
+
+    fun importPdfFromUri(uri: Uri) {
+        if (_uiState.value.isImportingPdf) return
+        viewModelScope.launch {
+            initJob.join()
+            if (_uiState.value.activeDocument != null) {
+                checkpointIfDirty(label = null, isNamed = false)
+            }
+            _uiState.update { it.copy(isImportingPdf = true, showSettings = false) }
+            runCatching {
+                val staged = withContext(Dispatchers.IO) {
+                    PdfImportHelper.stagePdfFromUri(getApplication(), uri, importStagingDir)
+                }
+                try {
+                    val doc = store.importPdfDocument(
+                        title = staged.title,
+                        pdfFile = staged.stagedFile,
+                        pdfSource = staged.sourceInfo,
+                        background = CanvasBackground(
+                            canvasTheme = null,
+                            pattern = BackgroundPattern.BLANK,
+                        ),
+                    )
+                    val assetFile = store.resolveDocumentAsset(doc.id, staged.sourceInfo.assetName)
+                    doc to assetFile
+                } finally {
+                    staged.stagedFile.delete()
+                }
+            }.onSuccess { (doc, assetFile) ->
+                if (assetFile != null) {
+                    resolvedPdfFiles[doc.id] = assetFile
+                }
+                sessionDocuments[doc.id] = doc
+                strokesSinceCheckpoint = 0
+                refreshWorkspace()
+                openDocumentSync(doc, preloadedPdfFile = assetFile)
+                val pageCount = (doc.canvasMode as? CanvasMode.Pdf)?.source?.pageCount ?: 1
+                _uiState.update {
+                    it.copy(
+                        isImportingPdf = false,
+                        snackbarMessage = "Imported \"${doc.title}\" ($pageCount page${if (pageCount == 1) "" else "s"})",
+                    )
+                }
+            }.onFailure { err ->
+                val msg = when (err) {
+                    is SecurityException -> "Password-protected PDFs aren't supported yet"
+                    else -> "PDF import failed: ${err.message ?: "unreadable file"}"
+                }
+                _uiState.update { it.copy(isImportingPdf = false, snackbarMessage = msg) }
+            }
+        }
+    }
+
+    fun requestPdfThumbnail(documentId: String, assetName: String) {
+        if (documentId in _uiState.value.pdfThumbnails || !inFlightPdfThumbnailIds.add(documentId)) return
+        viewModelScope.launch {
+            try {
+                val file = resolvedPdfFiles[documentId]?.takeIf { it.isFile }
+                    ?: store.resolveDocumentAsset(documentId, assetName)?.also { resolvedPdfFiles[documentId] = it }
+                if (file != null) {
+                    val imageBitmap = withContext(Dispatchers.IO) {
+                        PdfFileTools.renderPageBitmap(file, pageIndex = 0, maxDimensionPx = 480)?.asImageBitmap()
+                    }
+                    if (imageBitmap != null) {
+                        _uiState.update { state ->
+                            state.copy(pdfThumbnails = state.pdfThumbnails + (documentId to imageBitmap))
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Non-fatal: card gracefully falls back to white page silhouette.
+            } finally {
+                inFlightPdfThumbnailIds.remove(documentId)
+            }
+        }
+    }
+
+    fun onPdfPageChanged(pageIndex: Int) {
+        if (_uiState.value.currentPdfPageIndex == pageIndex) return
+        _uiState.update { it.copy(currentPdfPageIndex = pageIndex) }
     }
 
     fun openDocument(documentId: String) {
@@ -252,6 +341,8 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }
             state.copy(
                 activeDocument = null,
+                activePdfFile = null,
+                currentPdfPageIndex = 0,
                 documents = updatedDocs,
                 zenMode = false,
                 canUndo = false,
@@ -271,8 +362,12 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun deleteDocument(documentId: String) {
         sessionDocuments.remove(documentId)
+        resolvedPdfFiles.remove(documentId)
         _uiState.update { state ->
-            state.copy(documents = state.documents.filterNot { it.meta.id == documentId })
+            state.copy(
+                documents = state.documents.filterNot { it.meta.id == documentId },
+                pdfThumbnails = state.pdfThumbnails - documentId,
+            )
         }
         viewModelScope.launch {
             store.deleteDocument(documentId)
@@ -607,10 +702,18 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
         return "${ExportHelper.safeFileStem(doc)}.svg"
     }
 
+    fun suggestedPdfFilename(): String {
+        val doc = _uiState.value.activeDocument ?: return "drawspace_annotated.pdf"
+        return "${ExportHelper.safeFileStem(doc)}_annotated.pdf"
+    }
+
     fun saveActiveDocumentPngToPhotos(transparentBackground: Boolean) {
         viewModelScope.launch {
-            val doc = _uiState.value.activeDocument ?: return@launch
-            val theme = _uiState.value.appTheme
+            val state = _uiState.value
+            val doc = state.activeDocument ?: return@launch
+            val theme = state.appTheme
+            val pdfFile = resolveActivePdfFileOrNull(doc, state.activePdfFile)
+            val pageIndex = if (doc.canvasMode is CanvasMode.Pdf) state.currentPdfPageIndex else null
             runCatching {
                 withContext(Dispatchers.IO) {
                     ExportHelper.savePngToPhotos(
@@ -618,6 +721,8 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         document = doc,
                         theme = theme,
                         transparentBackground = transparentBackground,
+                        pdfFile = pdfFile,
+                        pdfPageIndex = pageIndex,
                     )
                 }
             }.onSuccess { name ->
@@ -630,8 +735,11 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun shareActiveDocumentPng(transparentBackground: Boolean) {
         viewModelScope.launch {
-            val doc = _uiState.value.activeDocument ?: return@launch
-            val theme = _uiState.value.appTheme
+            val state = _uiState.value
+            val doc = state.activeDocument ?: return@launch
+            val theme = state.appTheme
+            val pdfFile = resolveActivePdfFileOrNull(doc, state.activePdfFile)
+            val pageIndex = if (doc.canvasMode is CanvasMode.Pdf) state.currentPdfPageIndex else null
             runCatching {
                 withContext(Dispatchers.IO) {
                     ExportHelper.prepareSharePng(
@@ -640,6 +748,8 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                         document = doc,
                         theme = theme,
                         transparentBackground = transparentBackground,
+                        pdfFile = pdfFile,
+                        pdfPageIndex = pageIndex,
                     )
                 }
             }.onSuccess { payload ->
@@ -647,6 +757,79 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }.onFailure { err ->
                 _uiState.update { it.copy(snackbarMessage = "PNG share failed: ${err.message ?: "unknown error"}") }
             }
+        }
+    }
+
+    fun shareActiveDocumentPdf() {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val doc = state.activeDocument ?: return@launch
+            val pdfFile = resolveActivePdfFileOrNull(doc, state.activePdfFile)
+            if (pdfFile == null) {
+                _uiState.update { it.copy(snackbarMessage = "Source PDF file is unavailable") }
+                return@launch
+            }
+            _uiState.update { it.copy(saveStatus = "Exporting PDF…") }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    ExportHelper.prepareShareAnnotatedPdf(
+                        context = getApplication(),
+                        exportDir = exportDir,
+                        document = doc,
+                        sourcePdfFile = pdfFile,
+                    )
+                }
+            }.onSuccess { payload ->
+                _uiState.update { it.copy(pendingShare = payload, saveStatus = "Saved") }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        saveStatus = "Saved",
+                        snackbarMessage = "PDF share failed: ${err.message ?: "unknown error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportActiveDocumentPdfToUri(uri: Uri) {
+        viewModelScope.launch {
+            val state = _uiState.value
+            val doc = state.activeDocument ?: return@launch
+            val pdfFile = resolveActivePdfFileOrNull(doc, state.activePdfFile)
+            if (pdfFile == null) {
+                _uiState.update { it.copy(snackbarMessage = "Source PDF file is unavailable") }
+                return@launch
+            }
+            _uiState.update { it.copy(saveStatus = "Exporting PDF…") }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    ExportHelper.writeAnnotatedPdfToUri(
+                        context = getApplication(),
+                        uri = uri,
+                        document = doc,
+                        sourcePdfFile = pdfFile,
+                    )
+                }
+            }.onSuccess {
+                _uiState.update { it.copy(saveStatus = "Saved", snackbarMessage = "Saved annotated PDF") }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        saveStatus = "Saved",
+                        snackbarMessage = "PDF export failed: ${err.message ?: "unknown error"}",
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveActivePdfFileOrNull(doc: Document, current: File?): File? {
+        val pdfMode = doc.canvasMode as? CanvasMode.Pdf ?: return null
+        if (current != null && current.isFile) return current
+        resolvedPdfFiles[doc.id]?.takeIf { it.isFile }?.let { return it }
+        return store.resolveDocumentAsset(doc.id, pdfMode.source.assetName)?.also {
+            resolvedPdfFiles[doc.id] = it
         }
     }
 
@@ -713,14 +896,22 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
         super.onCleared()
     }
 
-    private fun openDocumentSync(doc: Document) {
+    private fun openDocumentSync(doc: Document, preloadedPdfFile: File? = null) {
         sessionDocuments[doc.id] = doc
         commandStack.restore(doc.undoStack)
         inFlightPreviewIds.clear()
+        val pdfMode = doc.canvasMode as? CanvasMode.Pdf
+        val cachedPdfFile = if (pdfMode != null) {
+            preloadedPdfFile ?: resolvedPdfFiles[doc.id]?.takeIf { it.isFile }
+        } else {
+            null
+        }
         // Transition to canvas immediately without blocking on RevWalk history traversal.
         _uiState.update { state ->
             state.copy(
                 activeDocument = doc,
+                activePdfFile = cachedPdfFile,
+                currentPdfPageIndex = 0,
                 zenMode = false,
                 allowFingerDrawing = !state.settings.stylusOnlyDefault,
                 hidePatternTemporarily = false,
@@ -734,6 +925,20 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         val docId = doc.id
+        if (pdfMode != null) {
+            if (cachedPdfFile == null) {
+                viewModelScope.launch {
+                    val file = store.resolveDocumentAsset(docId, pdfMode.source.assetName)
+                    if (file != null) {
+                        resolvedPdfFiles[docId] = file
+                        _uiState.update { state ->
+                            if (state.activeDocument?.id == docId) state.copy(activePdfFile = file) else state
+                        }
+                    }
+                }
+            }
+            requestPdfThumbnail(docId, pdfMode.source.assetName)
+        }
         viewModelScope.launch {
             val history = store.listHistory(docId)
             _uiState.update { state ->
@@ -802,9 +1007,14 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun adaptInkColor(currentInk: Int, doc: Document?, appTheme: AppTheme): Int {
-        val paperIsDark = doc?.meta?.background?.resolvePaperArgb(appTheme)
-            ?.let { CanvasBackground.isColorDark(it) }
-            ?: (appTheme != AppTheme.LIGHT)
+        // PDF pages are always white paper regardless of app surround theme, so adapt default white ink to dark ink.
+        val paperIsDark = if (doc?.canvasMode is CanvasMode.Pdf) {
+            false
+        } else {
+            doc?.meta?.background?.resolvePaperArgb(appTheme)
+                ?.let { CanvasBackground.isColorDark(it) }
+                ?: (appTheme != AppTheme.LIGHT)
+        }
         return when {
             paperIsDark && currentInk == AppUiState.DEFAULT_LIGHT_INK -> AppUiState.DEFAULT_DARK_INK
             !paperIsDark && currentInk == AppUiState.DEFAULT_DARK_INK -> AppUiState.DEFAULT_LIGHT_INK

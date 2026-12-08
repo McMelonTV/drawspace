@@ -2,9 +2,13 @@ package space.owork.draw.renderer
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import space.owork.draw.engine.AppTheme
+import space.owork.draw.engine.CanvasMode
 import space.owork.draw.engine.Document
 import space.owork.draw.engine.Layer
 import space.owork.draw.engine.Stroke
@@ -27,6 +31,8 @@ object DocumentPngExporter {
         theme: AppTheme = AppTheme.LIGHT,
         transparentBackground: Boolean = false,
         maxInfiniteDimensionPx: Int = 2560,
+        pdfFile: File? = null,
+        pdfPageIndex: Int? = null,
     ): File {
         outputFile.parentFile?.mkdirs()
         FileOutputStream(outputFile).use { fos ->
@@ -36,6 +42,8 @@ object DocumentPngExporter {
                 theme = theme,
                 transparentBackground = transparentBackground,
                 maxInfiniteDimensionPx = maxInfiniteDimensionPx,
+                pdfFile = pdfFile,
+                pdfPageIndex = pdfPageIndex,
             )
         }
         return outputFile
@@ -47,7 +55,23 @@ object DocumentPngExporter {
         theme: AppTheme = AppTheme.LIGHT,
         transparentBackground: Boolean = false,
         maxInfiniteDimensionPx: Int = 2560,
+        pdfFile: File? = null,
+        pdfPageIndex: Int? = null,
     ) {
+        val pdfMode = document.meta.canvasMode as? CanvasMode.Pdf
+        if (pdfMode != null) {
+            exportPdfPagePngToStream(
+                document = document,
+                pdfMode = pdfMode,
+                pdfFile = pdfFile,
+                pageIndex = pdfPageIndex ?: 0,
+                outputStream = outputStream,
+                transparentBackground = transparentBackground,
+                maxDimensionPx = maxInfiniteDimensionPx,
+            )
+            return
+        }
+
         val fixedBounds = document.meta.canvasMode.bounds
         val exportBounds: WorldRect
         val outWidth: Int
@@ -76,23 +100,54 @@ object DocumentPngExporter {
             }
             canvas.scale(scale, scale)
             canvas.translate(-exportBounds.left, -exportBounds.top)
+            drawDocumentStrokes(canvas, document, clipBounds = null)
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
+            outputStream.flush()
+        } finally {
+            bitmap.recycle()
+        }
+    }
 
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeJoin = Paint.Join.ROUND
+    private fun exportPdfPagePngToStream(
+        document: Document,
+        pdfMode: CanvasMode.Pdf,
+        pdfFile: File?,
+        pageIndex: Int,
+        outputStream: OutputStream,
+        transparentBackground: Boolean,
+        maxDimensionPx: Int,
+    ) {
+        val page = pdfMode.source.pageAt(pageIndex) ?: pdfMode.source.pages.firstOrNull()
+            ?: error("PDF has no pages")
+        val maxDim = max(page.width, page.height).coerceAtLeast(1f)
+        val scale = (maxDimensionPx / maxDim).coerceAtMost(2f)
+        val outW = (page.width * scale).roundToInt().coerceIn(256, maxDimensionPx)
+        val outH = (page.height * scale).roundToInt().coerceIn(256, maxDimensionPx)
+
+        val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        try {
+            if (!transparentBackground) {
+                bitmap.eraseColor(Color.WHITE)
+                if (pdfFile != null && pdfFile.isFile) {
+                    val pfd = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    try {
+                        PdfRenderer(pfd).use { renderer ->
+                            if (page.pageIndex in 0 until renderer.pageCount) {
+                                renderer.openPage(page.pageIndex).use { pdfPage ->
+                                    pdfPage.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                }
+                            }
+                        }
+                    } finally {
+                        pfd.close()
+                    }
+                }
             }
 
-            for (layer in document.layers) {
-                if (!layer.visible || layer !is Layer.StrokeLayer) continue
-                for (stroke in layer.activeStrokes) {
-                    if (stroke.brush.tool != ToolType.FILL || stroke.points.isEmpty()) continue
-                    drawStroke(canvas, paint, stroke, layer.opacity)
-                }
-                for (stroke in layer.activeStrokes) {
-                    if (stroke.brush.tool == ToolType.ERASER || stroke.brush.tool == ToolType.FILL || stroke.points.isEmpty()) continue
-                    drawStroke(canvas, paint, stroke, layer.opacity)
-                }
-            }
+            val canvas = Canvas(bitmap)
+            canvas.scale(outW / page.width, outH / page.height)
+            canvas.translate(-page.left, -page.top)
+            drawDocumentStrokes(canvas, document, clipBounds = page.bounds)
 
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
             outputStream.flush()
@@ -101,7 +156,31 @@ object DocumentPngExporter {
         }
     }
 
-    private fun drawStroke(canvas: Canvas, paint: Paint, stroke: Stroke, layerOpacity: Float) {
+    internal fun drawDocumentStrokes(
+        canvas: Canvas,
+        document: Document,
+        clipBounds: WorldRect?,
+    ) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeJoin = Paint.Join.ROUND
+        }
+        for (layer in document.layers) {
+            if (!layer.visible || layer !is Layer.StrokeLayer) continue
+            for (stroke in layer.activeStrokes) {
+                if (stroke.brush.tool != ToolType.FILL || stroke.points.isEmpty()) continue
+                if (clipBounds != null && !stroke.bounds.intersects(clipBounds)) continue
+                drawStroke(canvas, paint, stroke, layer.opacity)
+            }
+            for (stroke in layer.activeStrokes) {
+                if (stroke.brush.tool == ToolType.ERASER || stroke.brush.tool == ToolType.FILL || stroke.points.isEmpty()) continue
+                if (clipBounds != null && !stroke.bounds.intersects(clipBounds)) continue
+                drawStroke(canvas, paint, stroke, layer.opacity)
+            }
+        }
+    }
+
+    internal fun drawStroke(canvas: Canvas, paint: Paint, stroke: Stroke, layerOpacity: Float) {
         val brush = stroke.brush
         val alphaInt = (brush.opacity * layerOpacity * 255f).roundToInt().coerceIn(0, 255)
         paint.color = (brush.colorArgb and 0x00FFFFFF) or (alphaInt shl 24)
