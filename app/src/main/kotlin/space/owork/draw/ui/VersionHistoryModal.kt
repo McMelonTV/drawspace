@@ -134,6 +134,7 @@ fun VersionHistoryModal(
                             DocumentThumbnailCanvas(
                                 summary = preview,
                                 appTheme = state.appTheme,
+                                pdfCoverBitmap = state.pdfThumbnails[preview.meta.id],
                                 highlightStrokeIds = addedIds,
                                 highlightColor = Color(0xFF5AC8FA),
                                 fixedArtboardPaddingDp = 4f,

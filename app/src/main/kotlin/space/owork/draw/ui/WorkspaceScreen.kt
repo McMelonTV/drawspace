@@ -25,10 +25,12 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AllInclusive
 import androidx.compose.material.icons.outlined.CropLandscape
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +60,8 @@ fun WorkspaceScreen(
     onOpenSettings: () -> Unit,
     onOpenDocument: (String) -> Unit,
     onCreateDocument: (String, CanvasMode) -> Unit,
+    onImportPdf: () -> Unit,
+    onRequestPdfThumbnail: (documentId: String, assetName: String) -> Unit,
     onDeleteDocument: (String) -> Unit,
 ) {
     val p = LocalGlass.current
@@ -100,6 +105,11 @@ fun WorkspaceScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     GlassButton(
+                        label = "Import PDF",
+                        icon = Icons.Outlined.PictureAsPdf,
+                        onClick = onImportPdf,
+                    )
+                    GlassButton(
                         label = "Quick Infinite",
                         icon = Icons.Outlined.AllInclusive,
                         onClick = { onCreateDocument("Unnamed Sketch", CanvasMode.Infinite) },
@@ -131,7 +141,7 @@ fun WorkspaceScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Text(
-                            text = "Start sketching on an infinite canvas or a fixed artboard.",
+                            text = "Start sketching on an infinite canvas, a fixed artboard, or import a PDF to annotate.",
                             color = p.secondary,
                             fontSize = 15.sp,
                         )
@@ -147,6 +157,11 @@ fun WorkspaceScreen(
                                 icon = Icons.Outlined.CropLandscape,
                                 onClick = { showNewDialog = true },
                             )
+                            GlassButton(
+                                label = "Import PDF…",
+                                icon = Icons.Outlined.PictureAsPdf,
+                                onClick = onImportPdf,
+                            )
                         }
                     }
                 }
@@ -158,9 +173,16 @@ fun WorkspaceScreen(
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     items(state.documents, key = { it.meta.id }) { summary ->
+                        val pdfMode = summary.meta.canvasMode as? CanvasMode.Pdf
+                        if (pdfMode != null) {
+                            LaunchedEffect(summary.meta.id) {
+                                onRequestPdfThumbnail(summary.meta.id, pdfMode.source.assetName)
+                            }
+                        }
                         DocumentCard(
                             summary = summary,
                             appTheme = state.appTheme,
+                            pdfCoverBitmap = state.pdfThumbnails[summary.meta.id],
                             onClick = { onOpenDocument(summary.meta.id) },
                             onDelete = { pendingDelete = summary },
                         )
@@ -199,6 +221,7 @@ fun WorkspaceScreen(
 private fun DocumentCard(
     summary: DocumentSummary,
     appTheme: AppTheme,
+    pdfCoverBitmap: ImageBitmap?,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -206,6 +229,10 @@ private fun DocumentCard(
     val modeLabel = when (val mode = summary.meta.canvasMode) {
         CanvasMode.Infinite -> "Infinite"
         is CanvasMode.Fixed -> "${mode.widthPx} × ${mode.heightPx}"
+        is CanvasMode.Pdf -> {
+            val n = mode.source.pageCount
+            "PDF · $n page${if (n == 1) "" else "s"}"
+        }
     }
     val dateText = remember(summary.meta.updatedAtMs) {
         DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
@@ -232,6 +259,7 @@ private fun DocumentCard(
             DocumentThumbnailCanvas(
                 summary = summary,
                 appTheme = appTheme,
+                pdfCoverBitmap = pdfCoverBitmap,
                 showPattern = false,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -246,10 +274,10 @@ private fun DocumentCard(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Icon(
-                    imageVector = if (summary.meta.canvasMode == CanvasMode.Infinite) {
-                        Icons.Outlined.AllInclusive
-                    } else {
-                        Icons.Outlined.CropLandscape
+                    imageVector = when (summary.meta.canvasMode) {
+                        CanvasMode.Infinite -> Icons.Outlined.AllInclusive
+                        is CanvasMode.Fixed -> Icons.Outlined.CropLandscape
+                        is CanvasMode.Pdf -> Icons.Outlined.PictureAsPdf
                     },
                     contentDescription = null,
                     tint = Color.White,

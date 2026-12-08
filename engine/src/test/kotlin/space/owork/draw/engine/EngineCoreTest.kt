@@ -144,6 +144,47 @@ class EngineCoreTest {
     }
 
     @Test
+    fun `stroke smoother always returns detached copy even for short strokes and smoothing off`() {
+        val dot = ArrayList(listOf(StrokePoint(10f, 20f)))
+        val refinedDot = StrokeSmoother.refine(dot, StrokeSmoothingLevel.LOW, roundTurnsAndEnds = true)
+        dot.clear()
+        assertEquals(1, refinedDot.size)
+        assertEquals(10f, refinedDot[0].x, 1e-4f)
+
+        val tick = ArrayList(listOf(StrokePoint(0f, 0f), StrokePoint(12f, 15f)))
+        val refinedTick = StrokeSmoother.refine(tick, StrokeSmoothingLevel.HIGH, roundTurnsAndEnds = true)
+        tick.clear()
+        assertEquals(2, refinedTick.size)
+
+        val rawPath = ArrayList(
+            listOf(
+                StrokePoint(0f, 0f),
+                StrokePoint(20f, 0f),
+                StrokePoint(40f, 10f),
+                StrokePoint(60f, 20f),
+            ),
+        )
+        val refinedOff = StrokeSmoother.refine(rawPath, StrokeSmoothingLevel.OFF, roundTurnsAndEnds = false)
+        rawPath.clear()
+        assertEquals(4, refinedOff.size)
+
+        // 4-point stroke with a start hook trimmed to 3 points
+        val hookBuf = ArrayList(
+            listOf(
+                StrokePoint(1f, 1f),
+                StrokePoint(0f, 0f),
+                StrokePoint(20f, 0f),
+                StrokePoint(40f, 0f),
+            ),
+        )
+        val refinedHook = StrokeSmoother.refine(hookBuf, StrokeSmoothingLevel.LOW, roundTurnsAndEnds = true)
+        hookBuf.clear()
+        assertTrue(refinedHook.size >= 3)
+        assertEquals(0f, refinedHook.first().x, 1e-4f)
+        assertEquals(40f, refinedHook.last().x, 1e-4f)
+    }
+
+    @Test
     fun `bucket fill fills enclosed square and rejects open infinite background`() {
         var doc = Document.createNew("Fill Test", CanvasMode.Infinite, nowMs = 6000L)
         val layerId = doc.primaryStrokeLayer().id
@@ -427,5 +468,91 @@ class EngineCoreTest {
         assertTrue(decoded.multiFingerTapGestures)
         assertTrue(decoded.longPressEyedropper)
         assertFalse(decoded.leftHandedUi)
+    }
+
+    @Test
+    fun `pdf vertical layout centers mixed page sizes and roundtrips through document codec`() {
+        val pdfSource = PdfSourceInfo.buildVerticalLayout(
+            originalFileName = "lecture_notes.pdf",
+            pageSizesPt = listOf(
+                595f to 842f, // A4 portrait -> 1190 x 1684 world px at 144 DPI
+                842f to 595f, // A4 landscape -> 1684 x 1190 world px at 144 DPI
+            ),
+            worldDpi = 144,
+            pageGapWorld = 48f,
+        )
+        assertEquals(2, pdfSource.pageCount)
+        val p0 = pdfSource.pageAt(0)!!
+        val p1 = pdfSource.pageAt(1)!!
+        assertEquals(1190f, p0.width, 1e-2f)
+        assertEquals(1684f, p0.height, 1e-2f)
+        assertEquals(1684f, p1.width, 1e-2f)
+        assertEquals(1190f, p1.height, 1e-2f)
+        // Narrower portrait page is horizontally centered relative to the wider landscape page
+        assertEquals((1684f - 1190f) * 0.5f, p0.left, 1e-2f)
+        assertEquals(0f, p1.left, 1e-2f)
+        assertEquals(1684f + 48f, p1.top, 1e-2f)
+        assertEquals(0, pdfSource.pageIndexAtY(500f))
+        assertEquals(1, pdfSource.pageIndexAtY(p1.top + 100f))
+        assertEquals(p0, pdfSource.pageContaining(p0.left + 50f, 50f))
+        assertEquals(null, pdfSource.pageContaining(p0.left + 50f, p0.bottom + 10f))
+
+        val doc = Document.createNew(
+            title = "Lecture Notes",
+            canvasMode = CanvasMode.Pdf(pdfSource),
+            background = CanvasBackground(pattern = BackgroundPattern.BLANK),
+            nowMs = 9700L,
+        )
+        val encoded = DocumentCodec.encodeDocumentMeta(doc.meta)
+        val decoded = DocumentCodec.decodeDocumentMeta(encoded)
+        assertEquals(doc.meta, decoded)
+
+        val readme = DocumentPreviewGenerator.generateDocumentReadme(doc).decodeToString()
+        assertTrue(readme.contains("PDF Document (2 pages"))
+        assertTrue(readme.contains("lecture_notes.pdf"))
+        val svg = DocumentPreviewGenerator.generateSvg(doc).decodeToString()
+        assertTrue(svg.startsWith("<svg "))
+        assertTrue(svg.contains("fill=\"#FFFFFF\""))
+    }
+
+    @Test
+    fun `color sampler and bucket fill respect pdf page rects`() {
+        val pdfSource = PdfSourceInfo.buildVerticalLayout(
+            originalFileName = "sheet.pdf",
+            pageSizesPt = listOf(400f to 300f), // 800 x 600 world px
+        )
+        var doc = Document.createNew(
+            title = "Sheet",
+            canvasMode = CanvasMode.Pdf(pdfSource),
+            background = CanvasBackground(pattern = BackgroundPattern.BLANK),
+            nowMs = 9800L,
+        )
+        // Inside PDF page -> white paper even in Dark app theme
+        assertEquals(0xFFFFFFFF.toInt(), ColorSampler.sampleColor(doc, 100f, 100f, AppTheme.DARK))
+        // Outside PDF page -> surround color
+        assertEquals(
+            doc.meta.background.resolveSurroundArgb(AppTheme.DARK),
+            ColorSampler.sampleColor(doc, -100f, 100f, AppTheme.DARK),
+        )
+
+        // Bucket fill outside page returns OutsideCanvas
+        val fillBrush = BrushSpec.defaultFor(ToolType.FILL, 0xFF2F66D0.toInt())
+        assertEquals(BucketFillResult.OutsideCanvas, BucketFillEngine.floodFill(doc, -50f, 50f, fillBrush))
+
+        // Bucket fill inside drawn box on page succeeds
+        val layerId = doc.primaryStrokeLayer().id
+        val box = Stroke(
+            brush = BrushSpec.defaultFor(ToolType.PEN),
+            points = listOf(
+                StrokePoint(50f, 50f),
+                StrokePoint(250f, 50f),
+                StrokePoint(250f, 250f),
+                StrokePoint(50f, 250f),
+                StrokePoint(50f, 50f),
+            ),
+        )
+        doc = DocumentCommand.AddStroke(layerId, box).apply(doc, 9801L).first
+        val res = BucketFillEngine.floodFill(doc, 150f, 150f, fillBrush)
+        assertTrue("Expected Success inside box on PDF page, got $res", res is BucketFillResult.Success)
     }
 }

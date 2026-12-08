@@ -14,6 +14,7 @@ import space.owork.draw.engine.AppTheme
 import space.owork.draw.engine.BrushSpec
 import space.owork.draw.engine.CameraLocks
 import space.owork.draw.engine.CanvasBackground
+import space.owork.draw.engine.CanvasMode
 import space.owork.draw.engine.ColorSampler
 import space.owork.draw.engine.Document
 import space.owork.draw.engine.EraserMode
@@ -25,6 +26,7 @@ import space.owork.draw.engine.StylusButtonAction
 import space.owork.draw.engine.ViewportCamera
 import space.owork.draw.engine.WorldPoint
 import space.owork.draw.engine.WorldRect
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -44,6 +46,7 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
         fun onStrokesErased(removedStrokeIds: List<String>, replacementStrokes: List<Stroke>)
         fun onBucketFillRequested(worldX: Float, worldY: Float, brush: BrushSpec, visibleWorldBounds: WorldRect?)
         fun onCameraChanged(camera: ViewportCamera)
+        fun onPdfPageChanged(pageIndex: Int) {}
         fun onTwoFingerTapUndo() {}
         fun onThreeFingerTapRedo() {}
         fun onFourFingerTapZen() {}
@@ -52,10 +55,17 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
         fun onEyedropperFinished(commit: Boolean) {}
     }
 
-    private val documentRef = AtomicReference<Document?>(null)
-    private val pendingStrokesRef = AtomicReference<List<Stroke>>(emptyList())
-    private val activePartialStrokesRef = AtomicReference<List<Stroke>>(emptyList())
-    private val pendingErasedIdsRef = AtomicReference<Set<String>>(emptySet())
+    private data class SceneSnapshot(
+        val document: Document? = null,
+        val pendingStrokes: List<Stroke> = emptyList(),
+        val activePartialStrokes: List<Stroke> = emptyList(),
+        val pendingErasedIds: Set<String> = emptySet(),
+    )
+
+    private val sceneRef = AtomicReference(SceneSnapshot())
+    private val pdfFileRef = AtomicReference<Pair<String, File>?>(null)
+    private val pdfSessionRef = AtomicReference<PdfPageSession?>(null)
+    private var lastReportedPdfPageIndex = -1
     private val cameraRef = AtomicReference(ViewportCamera())
     private val cameraLocksRef = AtomicReference(CameraLocks())
     private val brushRef = AtomicReference(BrushSpec.defaultFor(space.owork.draw.engine.ToolType.PEN))
@@ -96,6 +106,7 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
     private val liveMesh = IncrementalLiveMesh()
     private val eraserCursorRef = AtomicReference<CanvasCursor?>(null)
     private val multiBufferRenderPending = AtomicBoolean(false)
+    private var hasFrontBufferStroke = false
     private val density = resources.displayMetrics.density
     private var frontBufferedRenderer: GLFrontBufferedRenderer<Unit>? = null
 
@@ -108,13 +119,13 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
             transform: FloatArray,
             param: Unit,
         ) {
-            val doc = documentRef.get() ?: return
+            val doc = sceneRef.get().document ?: return
             glEngine.drawLiveMesh(
                 bufferWidth = bufferInfo.width,
                 bufferHeight = bufferInfo.height,
                 bufferTransform = transform,
                 camera = cameraRef.get(),
-                docBounds = doc.meta.canvasMode.bounds,
+                docBounds = if (doc.meta.canvasMode is CanvasMode.Pdf) null else doc.meta.canvasMode.bounds,
                 liveMesh = liveMesh,
                 antiAliasing = aaModeRef.get(),
             )
@@ -129,10 +140,11 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
             params: Collection<Unit>,
         ) {
             multiBufferRenderPending.set(false)
-            val doc = documentRef.get() ?: return
+            val snap = sceneRef.get()
+            val doc = snap.document ?: return
             val camera = cameraRef.get()
-            val pending = pendingStrokesRef.get()
-            val partial = activePartialStrokesRef.get()
+            val pending = snap.pendingStrokes
+            val partial = snap.activePartialStrokes
             val combinedPending = when {
                 partial.isEmpty() -> pending
                 pending.isEmpty() -> partial
@@ -146,8 +158,9 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
                 destFrameBufferId = bufferInfo.frameBufferId,
                 bufferTransform = transform,
                 document = doc,
+                pdfSession = pdfSessionRef.get(),
                 pendingStrokes = combinedPending,
-                pendingErasedIds = pendingErasedIdsRef.get(),
+                pendingErasedIds = snap.pendingErasedIds,
                 camera = camera,
                 appTheme = themeRef.get(),
                 antiAliasing = aaModeRef.get(),
@@ -185,7 +198,7 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
             override fun longPressEyedropper(): Boolean = longPressEyedropperEnabled
             override fun snapLineAngles(): Boolean = snapLineAnglesEnabled
             override fun snapLineToGrid(): Boolean = snapLineToGridEnabled
-            override fun currentBackground(): CanvasBackground = documentRef.get()?.meta?.background ?: CanvasBackground()
+            override fun currentBackground(): CanvasBackground = sceneRef.get().document?.meta?.background ?: CanvasBackground()
             override fun allowFingerDrawing(): Boolean = allowFingerDraw
 
             override fun onActiveStrokeUpdated(
@@ -199,19 +212,29 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
                     predictedPoints = predictedPoints,
                     zoom = cameraRef.get().zoom,
                 )
+                hasFrontBufferStroke = true
                 frontBufferedRenderer?.renderFrontBufferedLayer(Unit)
             }
 
             override fun onActiveStrokeCommitted(stroke: Stroke) {
-                liveMesh.reset()
-                // Keep stroke immediately visible in multi-buffered redraw even before Compose syncs.
-                pendingStrokesRef.updateAndGet { it + stroke }
+                // Keep liveMesh intact until commit() atomically swaps the multi-buffered layer and
+                // hides the front buffer; resetting it early lets a trailing front-buffer frame clear
+                // the wet stroke to transparent before commit() finishes (causing a 1-frame flash).
+                sceneRef.updateAndGet { it.copy(pendingStrokes = it.pendingStrokes + stroke) }
                 listener?.onStrokeCommitted(stroke)
-                frontBufferedRenderer?.commit()
-                frontBufferedRenderer?.renderMultiBufferedLayer(emptyList())
+                val renderer = frontBufferedRenderer
+                if (hasFrontBufferStroke && renderer != null) {
+                    hasFrontBufferStroke = false
+                    multiBufferRenderPending.set(true)
+                    renderer.commit()
+                } else {
+                    hasFrontBufferStroke = false
+                    requestFullRedraw()
+                }
             }
 
             override fun onActiveStrokeCanceled() {
+                hasFrontBufferStroke = false
                 liveMesh.reset()
                 frontBufferedRenderer?.cancel()
             }
@@ -221,11 +244,12 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
                 val tip = points.last()
                 eraserCursorRef.set(CanvasCursor(tip.x, tip.y, eraserRadiusWorld))
 
-                val doc = documentRef.get() ?: return
+                val snap = sceneRef.get()
+                val doc = snap.document ?: return
                 val mode = gestureEraserMode ?: eraserModeRef.get().also { gestureEraserMode = it }
                 val candidates = gestureCandidates ?: run {
                     val visible = doc.visibleStrokes()
-                    val pending = pendingStrokesRef.get()
+                    val pending = snap.pendingStrokes
                     val list = if (pending.isEmpty()) {
                         visible
                     } else {
@@ -306,9 +330,12 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
                 if (changed) {
                     // Show erased/carved result immediately on GPU, then emit 1 single undoable batch on lift.
                     val gestureSnapshot = erasedInGesture.toSet()
-                    pendingErasedIdsRef.updateAndGet { it + gestureSnapshot }
-                    if (mode == EraserMode.PARTIAL) {
-                        activePartialStrokesRef.set(partialWorkingStrokes.values.toList())
+                    val partialSnapshot = if (mode == EraserMode.PARTIAL) partialWorkingStrokes.values.toList() else null
+                    sceneRef.updateAndGet { snap ->
+                        snap.copy(
+                            pendingErasedIds = snap.pendingErasedIds + gestureSnapshot,
+                            activePartialStrokes = partialSnapshot ?: snap.activePartialStrokes,
+                        )
                     }
                 }
                 // Coalesced multi-buffered redraw updates the cursor ring and carved strokes in lockstep.
@@ -324,14 +351,18 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
                     val replacements = partialWorkingStrokes.values.toList()
                     erasedInGesture.clear()
                     partialWorkingStrokes.clear()
-                    if (replacements.isNotEmpty()) {
-                        pendingStrokesRef.updateAndGet { it + replacements }
+                    sceneRef.updateAndGet { snap ->
+                        snap.copy(
+                            pendingStrokes = if (replacements.isEmpty()) snap.pendingStrokes else snap.pendingStrokes + replacements,
+                            activePartialStrokes = emptyList(),
+                        )
                     }
-                    activePartialStrokesRef.set(emptyList())
                     listener?.onStrokesErased(removedIds, replacements)
                 } else {
                     partialWorkingStrokes.clear()
-                    activePartialStrokesRef.set(emptyList())
+                    sceneRef.updateAndGet { snap ->
+                        if (snap.activePartialStrokes.isEmpty()) snap else snap.copy(activePartialStrokes = emptyList())
+                    }
                 }
                 if (hadCursor) {
                     requestFullRedraw()
@@ -350,6 +381,7 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
             override fun onCameraGesture(newCamera: ViewportCamera) {
                 cameraRef.set(newCamera)
                 listener?.onCameraChanged(newCamera)
+                reportCurrentPdfPage(newCamera)
                 requestFullRedraw()
             }
 
@@ -370,7 +402,7 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
             }
 
             override fun onEyedropperSample(screenX: Float, screenY: Float, worldX: Float, worldY: Float) {
-                val doc = documentRef.get() ?: return
+                val doc = sceneRef.get().document ?: return
                 val zoom = cameraRef.get().zoom.coerceAtLeast(0.25f)
                 val color = ColorSampler.sampleColor(
                     document = doc,
@@ -393,33 +425,119 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
     }
 
     fun setDocument(document: Document) {
-        val current = documentRef.get()
+        val prevSnap = sceneRef.get()
+        val current = prevSnap.document
         if (current === document) return
-        documentRef.set(document)
-
-        // Drop pending strokes/erasures that are now reflected in the authoritative Document snapshot.
-        if (pendingStrokesRef.get().isNotEmpty()) {
-            val committedIds = document.primaryStrokeLayer().strokes.mapTo(HashSet()) { it.id }
-            pendingStrokesRef.updateAndGet { list -> list.filterNot { it.id in committedIds } }
-        }
-        if (pendingErasedIdsRef.get().isNotEmpty() && erasedInGesture.isEmpty()) {
-            val tombstones = document.primaryStrokeLayer().tombstones
-            pendingErasedIdsRef.updateAndGet { set -> set.filterNotTo(HashSet()) { it in tombstones } }
-        }
 
         val isNewDoc = current?.id != document.id
+        val nextSnap: SceneSnapshot
         if (isNewDoc) {
             erasedInGesture.clear()
             partialWorkingStrokes.clear()
             gestureCandidates = null
             gestureEraserMode = null
-            pendingStrokesRef.set(emptyList())
-            activePartialStrokesRef.set(emptyList())
-            pendingErasedIdsRef.set(emptySet())
+            lastReportedPdfPageIndex = -1
+            if (document.meta.canvasMode !is CanvasMode.Pdf) {
+                pdfFileRef.set(null)
+                pdfSessionRef.getAndSet(null)?.close()
+            }
+            nextSnap = SceneSnapshot(document = document)
+            sceneRef.set(nextSnap)
+        } else {
+            val committedIds = document.primaryStrokeLayer().strokes.mapTo(HashSet()) { it.id }
+            val tombstones = document.primaryStrokeLayer().tombstones
+            val clearErased = erasedInGesture.isEmpty()
+            nextSnap = sceneRef.updateAndGet { snap ->
+                val nextPending = if (snap.pendingStrokes.isEmpty()) {
+                    snap.pendingStrokes
+                } else {
+                    snap.pendingStrokes.filterNot { it.id in committedIds }
+                }
+                val nextErased = if (snap.pendingErasedIds.isEmpty() || !clearErased) {
+                    snap.pendingErasedIds
+                } else {
+                    snap.pendingErasedIds.filterNotTo(HashSet()) { it in tombstones }
+                }
+                snap.copy(
+                    document = document,
+                    pendingStrokes = nextPending,
+                    pendingErasedIds = nextErased,
+                )
+            }
         }
         if (isNewDoc && width > 0 && height > 0) {
             fitDocumentToViewport(document)
         }
+
+        // Skip redundant multi-buffered redraw when Compose is merely catching up to strokes/erasures
+        // that commit() or onEraseSamples() already rendered via pendingStrokes/pendingErasedIds.
+        val needsRedraw = isNewDoc || !sceneMatchesPendingSnapshot(prevSnap, nextSnap)
+        if (needsRedraw) {
+            requestFullRedraw()
+        }
+    }
+
+    private fun sceneMatchesPendingSnapshot(
+        prevSnap: SceneSnapshot,
+        nextSnap: SceneSnapshot,
+    ): Boolean {
+        val previousDoc = prevSnap.document ?: return false
+        val nextDoc = nextSnap.document ?: return false
+        if (previousDoc.meta.canvasMode != nextDoc.meta.canvasMode) return false
+        if (previousDoc.meta.background != nextDoc.meta.background) return false
+        if (prevSnap.activePartialStrokes.isNotEmpty() || nextSnap.activePartialStrokes.isNotEmpty()) return false
+
+        val prevVisible = previousDoc.visibleStrokes()
+        val prevIds = HashSet<String>(prevVisible.size + prevSnap.pendingStrokes.size)
+        for (s in prevVisible) {
+            if (s.id !in prevSnap.pendingErasedIds) prevIds.add(s.id)
+        }
+        for (s in prevSnap.pendingStrokes) {
+            if (s.id !in prevSnap.pendingErasedIds) prevIds.add(s.id)
+        }
+
+        val nextVisible = nextDoc.visibleStrokes()
+        val nextIds = HashSet<String>(nextVisible.size + nextSnap.pendingStrokes.size)
+        for (s in nextVisible) {
+            if (s.id !in nextSnap.pendingErasedIds) nextIds.add(s.id)
+        }
+        for (s in nextSnap.pendingStrokes) {
+            if (s.id !in nextSnap.pendingErasedIds) nextIds.add(s.id)
+        }
+        return prevIds == nextIds
+    }
+
+    fun setPdfFile(documentId: String, file: File?) {
+        if (file == null || !file.isFile) {
+            pdfFileRef.set(null)
+            pdfSessionRef.getAndSet(null)?.close()
+            return
+        }
+        val currentBinding = pdfFileRef.get()
+        val currentSession = pdfSessionRef.get()
+        if (currentBinding != null &&
+            currentBinding.first == documentId &&
+            currentBinding.second.absolutePath == file.absolutePath &&
+            currentSession != null
+        ) {
+            return
+        }
+        pdfFileRef.set(documentId to file)
+        val nextSession = PdfPageSession(documentId, file) { requestFullRedraw() }
+        pdfSessionRef.getAndSet(nextSession)?.close()
+        requestFullRedraw()
+    }
+
+    fun jumpToPdfPage(pageIndex: Int) {
+        val doc = sceneRef.get().document ?: return
+        val pdfMode = doc.meta.canvasMode as? CanvasMode.Pdf ?: return
+        val page = pdfMode.source.pageAt(pageIndex) ?: return
+        if (width <= 0 || height <= 0) return
+        val cam = ViewportCamera.fitBounds(page.bounds, width.toFloat(), height.toFloat(), paddingPx = 88f)
+        cameraRef.set(cam)
+        listener?.onCameraChanged(cam)
+        lastReportedPdfPageIndex = page.pageIndex
+        listener?.onPdfPageChanged(page.pageIndex)
         requestFullRedraw()
     }
 
@@ -515,8 +633,15 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
     }
 
     fun fitToView() {
-        val doc = documentRef.get() ?: return
+        val doc = sceneRef.get().document ?: return
         if (width <= 0 || height <= 0) return
+        val pdfMode = doc.meta.canvasMode as? CanvasMode.Pdf
+        if (pdfMode != null) {
+            val center = cameraRef.get().screenToWorld(width * 0.5f, height * 0.5f)
+            val pageIdx = pdfMode.source.pageIndexAtY(center.y)
+            jumpToPdfPage(pageIdx)
+            return
+        }
         fitDocumentToViewport(doc)
         requestFullRedraw()
     }
@@ -530,7 +655,7 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        val doc = documentRef.get()
+        val doc = sceneRef.get().document
         if (doc != null && w > 0 && h > 0) {
             if (hasInitializedCameraForDocId != doc.id) {
                 fitDocumentToViewport(doc)
@@ -542,14 +667,24 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         multiBufferRenderPending.set(false)
+        hasFrontBufferStroke = false
+        if (pdfSessionRef.get() == null) {
+            pdfFileRef.get()?.let { (docId, file) ->
+                if (file.isFile) {
+                    pdfSessionRef.set(PdfPageSession(docId, file) { requestFullRedraw() })
+                }
+            }
+        }
         frontBufferedRenderer = GLFrontBufferedRenderer(this, rendererCallback)
-        if (documentRef.get() != null) {
+        if (sceneRef.get().document != null) {
             requestFullRedraw()
         }
     }
 
     override fun onDetachedFromWindow() {
         multiBufferRenderPending.set(false)
+        hasFrontBufferStroke = false
+        pdfSessionRef.getAndSet(null)?.close()
         val renderer = frontBufferedRenderer
         frontBufferedRenderer = null
         renderer?.execute {
@@ -567,7 +702,12 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
 
     private fun fitDocumentToViewport(doc: Document) {
         hasInitializedCameraForDocId = doc.id
-        val bounds = doc.contentBounds()
+        val pdfMode = doc.meta.canvasMode as? CanvasMode.Pdf
+        val bounds = if (pdfMode != null) {
+            pdfMode.source.firstPageBounds()
+        } else {
+            doc.contentBounds()
+        }
         val cam = if (bounds != null && !bounds.isEmpty) {
             ViewportCamera.fitBounds(bounds, width.toFloat(), height.toFloat(), paddingPx = 88f)
         } else {
@@ -575,6 +715,19 @@ class DrawspaceSurfaceView @JvmOverloads constructor(
         }
         cameraRef.set(cam)
         listener?.onCameraChanged(cam)
+        reportCurrentPdfPage(cam)
+    }
+
+    private fun reportCurrentPdfPage(camera: ViewportCamera) {
+        val doc = sceneRef.get().document ?: return
+        val pdfMode = doc.meta.canvasMode as? CanvasMode.Pdf ?: return
+        if (width <= 0 || height <= 0) return
+        val centerWorld = camera.screenToWorld(width * 0.5f, height * 0.5f)
+        val pageIdx = pdfMode.source.pageIndexAtY(centerWorld.y)
+        if (pageIdx != lastReportedPdfPageIndex) {
+            lastReportedPdfPageIndex = pageIdx
+            listener?.onPdfPageChanged(pageIdx)
+        }
     }
 }
 

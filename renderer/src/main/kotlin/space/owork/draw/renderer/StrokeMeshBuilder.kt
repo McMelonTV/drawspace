@@ -349,6 +349,7 @@ internal class IncrementalLiveMesh {
             }
 
             if (points.size == 1) {
+                generation++
                 val dot = StrokeMeshBuilder.buildDotQuad(brush, points[0])
                 ensureCapacity(dot.size)
                 dot.copyInto(data, 0)
@@ -356,6 +357,8 @@ internal class IncrementalLiveMesh {
                 totalFloats = dot.size
                 dirtyFromFloat = 0
                 meshedPointCount = 1
+                lastTx = 1f
+                lastTy = 0f
                 return
             }
 

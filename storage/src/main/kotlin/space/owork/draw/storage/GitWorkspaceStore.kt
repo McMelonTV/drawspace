@@ -32,9 +32,15 @@ import space.owork.draw.engine.DocumentMeta
 import space.owork.draw.engine.DocumentPreviewGenerator
 import space.owork.draw.engine.Layer
 import space.owork.draw.engine.LayerKind
+import space.owork.draw.engine.PdfSourceInfo
 import space.owork.draw.engine.Stroke
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
@@ -65,6 +71,7 @@ class GitWorkspaceStore(
     private val gitDir = File(workspaceDir, "repo.git")
     private val lockFile = File(workspaceDir, ".workspace.lock")
     private val wal = AtomicWal(File(workspaceDir, "wal"))
+    private val assetCacheDir = File(workspaceDir, "cache/assets")
 
     @Volatile
     private var repository: Repository? = null
@@ -90,7 +97,7 @@ class GitWorkspaceStore(
             commitTree(
                 repo = repo,
                 parentId = null,
-                mutator = { files, insert ->
+                mutator = { files, insert, _ ->
                     files[ROOT_README] = insert(DocumentPreviewGenerator.generateWorkspaceReadme(emptyList()))
                     files[WORKSPACE_PALETTE] = insert(DocumentCodec.encodePalette(ColorPalette()))
                 },
@@ -142,6 +149,55 @@ class GitWorkspaceStore(
             isNamedSnapshot = true,
         )
         doc
+    }
+
+    override suspend fun importPdfDocument(
+        title: String,
+        pdfFile: File,
+        pdfSource: PdfSourceInfo,
+        background: CanvasBackground,
+    ): Document = withRepoLock {
+        require(pdfFile.isFile && pdfFile.length() > 0L) { "PDF file is missing or empty" }
+        val safeAssetName = sanitizeAssetName(pdfSource.assetName)
+        val normalizedSource = pdfSource.copy(assetName = safeAssetName)
+        val repo = requireRepo()
+        val doc = Document.createNew(
+            title = title.ifBlank { "Imported PDF" },
+            canvasMode = CanvasMode.Pdf(normalizedSource),
+            background = background,
+            backgroundArgb = 0xFFFFFFFF.toInt(),
+        )
+        val cachedAsset = materializeAssetCopy(doc.id, safeAssetName, pdfFile)
+        commitDocumentLocked(
+            repo = repo,
+            document = doc,
+            message = "Import PDF: ${doc.title}",
+            isNamedSnapshot = true,
+            extraAssets = mapOf(safeAssetName to cachedAsset),
+        )
+        doc
+    }
+
+    override suspend fun resolveDocumentAsset(documentId: String, assetName: String): File? = withRepoLock {
+        val safeAssetName = sanitizeAssetName(assetName)
+        val cached = assetCacheFile(documentId, safeAssetName)
+        if (cached.isFile && cached.length() > 0L) {
+            return@withRepoLock cached
+        }
+        val repo = requireRepo()
+        val head = resolveHeadCommit(repo) ?: return@withRepoLock null
+        val files = readHeadBlobIdsCached(repo, head)
+        val blobId = files["docs/$documentId/assets/$safeAssetName"] ?: return@withRepoLock null
+        cached.parentFile?.mkdirs()
+        val tmp = File(cached.parentFile, "$safeAssetName.tmp")
+        repo.open(blobId, Constants.OBJ_BLOB).openStream().use { input ->
+            FileOutputStream(tmp).use { output ->
+                input.copyTo(output, bufferSize = 32 * 1024)
+                output.fd.sync()
+            }
+        }
+        atomicMove(tmp, cached)
+        cached
     }
 
     override suspend fun loadDocument(documentId: String): Document = withRepoLock {
@@ -219,7 +275,7 @@ class GitWorkspaceStore(
         commitTree(
             repo = repo,
             parentId = parent,
-            mutator = { files, insert ->
+            mutator = { files, insert, _ ->
                 val keysToRemove = files.keys.filter { it.startsWith(prefix) }
                 for (k in keysToRemove) files.remove(k)
                 val remainingMetas = loadAllDocumentMetas(repo, files)
@@ -229,6 +285,7 @@ class GitWorkspaceStore(
             timestampMs = System.currentTimeMillis(),
         )
         wal.clear(documentId)
+        File(assetCacheDir, documentId).deleteRecursively()
     }
 
     override suspend fun loadWorkspacePalette(): ColorPalette = withRepoLock {
@@ -247,7 +304,7 @@ class GitWorkspaceStore(
         commitTree(
             repo = repo,
             parentId = parent,
-            mutator = { files, insert ->
+            mutator = { files, insert, _ ->
                 files[WORKSPACE_PALETTE] = insert(DocumentCodec.encodePalette(palette))
             },
             message = "Update workspace color palette",
@@ -313,10 +370,15 @@ class GitWorkspaceStore(
             val rawTree = repo.open(commit.tree.id, Constants.OBJ_TREE).bytes
             checker.checkTree(rawTree)
             val files = BareTreeBuilder.readAllBlobIds(repo, head)
+            val scratch = ByteArray(16 * 1024)
             for ((_, blobId) in files) {
-                // Reading and inflating every reachable blob validates zlib & SHA-1 integrity.
+                // Streaming every reachable blob validates zlib & SHA-1 integrity without loading large PDFs into heap.
                 val loader = repo.open(blobId, Constants.OBJ_BLOB)
-                loader.bytes
+                loader.openStream().use { stream ->
+                    while (stream.read(scratch) != -1) {
+                        // consume stream to verify zlib & SHA-1 checksum
+                    }
+                }
             }
         }
         true
@@ -385,6 +447,7 @@ class GitWorkspaceStore(
         document: Document,
         message: String,
         isNamedSnapshot: Boolean,
+        extraAssets: Map<String, File> = emptyMap(),
     ): CheckpointInfo {
         val nowMs = document.meta.updatedAtMs.coerceAtLeast(System.currentTimeMillis())
         val updatedMeta = document.meta.copy(
@@ -398,13 +461,18 @@ class GitWorkspaceStore(
         val commitId = commitTree(
             repo = repo,
             parentId = parent,
-            mutator = { files, insert ->
+            mutator = { files, insert, insertFile ->
                 val docPrefix = "docs/${normalizedDoc.id}/"
-                // Preserve untouched raster tiles while updating document metadata, stroke layers, and previews.
+                // Preserve untouched raster tiles & immutable binary assets (e.g. imported PDFs)
+                // while updating document metadata, stroke layers, and previews.
                 val staleKeys = files.keys.filter { key ->
-                    key.startsWith(docPrefix) && !key.contains("/tiles/")
+                    key.startsWith(docPrefix) && !key.contains("/tiles/") && !key.contains("/assets/")
                 }
                 for (k in staleKeys) files.remove(k)
+
+                for ((assetName, assetFile) in extraAssets) {
+                    files["${docPrefix}assets/$assetName"] = insertFile(assetFile)
+                }
 
                 files["${docPrefix}document.json"] = insert(DocumentCodec.encodeDocumentMeta(normalizedDoc.meta))
                 if (!normalizedDoc.undoStack.isEmpty) {
@@ -454,7 +522,7 @@ class GitWorkspaceStore(
     private fun commitTree(
         repo: Repository,
         parentId: ObjectId?,
-        mutator: (MutableMap<String, ObjectId>, (ByteArray) -> ObjectId) -> Unit,
+        mutator: (MutableMap<String, ObjectId>, (ByteArray) -> ObjectId, (File) -> ObjectId) -> Unit,
         message: String,
         timestampMs: Long,
     ): ObjectId {
@@ -468,7 +536,12 @@ class GitWorkspaceStore(
                 val computedId = inserter.idFor(Constants.OBJ_BLOB, bytes)
                 if (odb.has(computedId)) computedId else inserter.insert(Constants.OBJ_BLOB, bytes)
             }
-            mutator(files, insertBlob)
+            val insertFileBlob: (File) -> ObjectId = { file ->
+                BufferedInputStream(FileInputStream(file), 32 * 1024).use { stream ->
+                    inserter.insert(Constants.OBJ_BLOB, file.length(), stream)
+                }
+            }
+            mutator(files, insertBlob, insertFileBlob)
 
             val treeId = BareTreeBuilder.writeTree(inserter, files)
             val ident = PersonIdent(authorName, authorEmail, Instant.ofEpochMilli(timestampMs), ZoneOffset.UTC)
@@ -639,6 +712,44 @@ class GitWorkspaceStore(
 
     private fun requireRepo(): Repository =
         repository ?: error("WorkspaceStore.initialize() must be called before use")
+
+    private fun sanitizeAssetName(assetName: String): String {
+        val cleaned = assetName.trim().substringAfterLast('/').substringAfterLast('\\')
+        require(cleaned.isNotEmpty() && cleaned != "." && cleaned != ".." && '/' !in cleaned && '\\' !in cleaned) {
+            "Invalid asset name: '$assetName'"
+        }
+        return cleaned
+    }
+
+    private fun assetCacheFile(documentId: String, safeAssetName: String): File =
+        File(File(assetCacheDir, documentId), safeAssetName)
+
+    private fun materializeAssetCopy(documentId: String, safeAssetName: String, sourceFile: File): File {
+        val target = assetCacheFile(documentId, safeAssetName)
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "$safeAssetName.tmp")
+        BufferedInputStream(FileInputStream(sourceFile), 32 * 1024).use { input ->
+            FileOutputStream(tmp).use { output ->
+                input.copyTo(output, bufferSize = 32 * 1024)
+                output.fd.sync()
+            }
+        }
+        atomicMove(tmp, target)
+        return target
+    }
+
+    private fun atomicMove(from: File, to: File) {
+        try {
+            Files.move(
+                from.toPath(),
+                to.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: UnsupportedOperationException) {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
 
     private fun sanitizeVariationName(name: String): String {
         val cleaned = name.trim()

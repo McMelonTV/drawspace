@@ -11,6 +11,7 @@ import androidx.core.content.FileProvider
 import space.owork.draw.engine.AppTheme
 import space.owork.draw.engine.Document
 import space.owork.draw.engine.DocumentPreviewGenerator
+import space.owork.draw.renderer.DocumentPdfExporter
 import space.owork.draw.renderer.DocumentPngExporter
 import java.io.File
 import java.io.IOException
@@ -31,6 +32,8 @@ internal object ExportHelper {
         document: Document,
         theme: AppTheme,
         transparentBackground: Boolean,
+        pdfFile: File? = null,
+        pdfPageIndex: Int? = null,
     ): String {
         val displayName = "${safeFileStem(document)}_${System.currentTimeMillis()}.png"
         val resolver = context.contentResolver
@@ -49,6 +52,8 @@ internal object ExportHelper {
                     outputStream = out,
                     theme = theme,
                     transparentBackground = transparentBackground,
+                    pdfFile = pdfFile,
+                    pdfPageIndex = pdfPageIndex,
                 )
             } ?: throw IOException("Could not open output stream for $displayName")
 
@@ -69,6 +74,8 @@ internal object ExportHelper {
         document: Document,
         theme: AppTheme,
         transparentBackground: Boolean,
+        pdfFile: File? = null,
+        pdfPageIndex: Int? = null,
     ): SharePayload {
         pruneOldExports(exportDir)
         val fileName = "${safeFileStem(document)}_${System.currentTimeMillis()}.png"
@@ -78,9 +85,44 @@ internal object ExportHelper {
             outputFile = outFile,
             theme = theme,
             transparentBackground = transparentBackground,
+            pdfFile = pdfFile,
+            pdfPageIndex = pdfPageIndex,
         )
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
         return SharePayload(uri = uri, mimeType = "image/png", title = "Share ${document.title} (PNG)")
+    }
+
+    fun prepareShareAnnotatedPdf(
+        context: Context,
+        exportDir: File,
+        document: Document,
+        sourcePdfFile: File,
+    ): SharePayload {
+        pruneOldExports(exportDir)
+        val fileName = "${safeFileStem(document)}_annotated_${System.currentTimeMillis()}.pdf"
+        val outFile = File(exportDir, fileName)
+        DocumentPdfExporter.exportAnnotatedPdf(
+            document = document,
+            sourcePdfFile = sourcePdfFile,
+            outputFile = outFile,
+        )
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+        return SharePayload(uri = uri, mimeType = "application/pdf", title = "Share ${document.title} (PDF)")
+    }
+
+    fun writeAnnotatedPdfToUri(
+        context: Context,
+        uri: Uri,
+        document: Document,
+        sourcePdfFile: File,
+    ) {
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            DocumentPdfExporter.exportAnnotatedPdfToStream(
+                document = document,
+                sourcePdfFile = sourcePdfFile,
+                outputStream = out,
+            )
+        } ?: throw IOException("Could not open selected destination for PDF export")
     }
 
     fun prepareShareSvg(

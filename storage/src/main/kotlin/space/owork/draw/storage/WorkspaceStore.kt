@@ -1,13 +1,16 @@
 package space.owork.draw.storage
 
+import space.owork.draw.engine.BackgroundPattern
 import space.owork.draw.engine.CanvasBackground
 import space.owork.draw.engine.CanvasMode
 import space.owork.draw.engine.ColorPalette
 import space.owork.draw.engine.Document
 import space.owork.draw.engine.DocumentDelta
 import space.owork.draw.engine.DocumentMeta
+import space.owork.draw.engine.PdfSourceInfo
 import space.owork.draw.engine.Stroke
 import space.owork.draw.engine.WorldRect
+import java.io.File
 
 data class DocumentSummary(
     val meta: DocumentMeta,
@@ -44,6 +47,23 @@ interface WorkspaceStore : AutoCloseable {
         canvasMode: CanvasMode,
         background: CanvasBackground = CanvasBackground(),
     ): Document
+
+    /**
+     * Imports a PDF file as a new annotatable document, storing the PDF bytes as an immutable
+     * Git blob under `docs/<id>/assets/<assetName>` and materializing a local cached copy for rendering.
+     */
+    suspend fun importPdfDocument(
+        title: String,
+        pdfFile: File,
+        pdfSource: PdfSourceInfo,
+        background: CanvasBackground = CanvasBackground(pattern = BackgroundPattern.BLANK),
+    ): Document
+
+    /**
+     * Resolves a document binary asset (such as `source.pdf`) to a local seekable file on disk,
+     * extracting it from the bare Git store into `<workspace>/cache/assets/<docId>/` if absent.
+     */
+    suspend fun resolveDocumentAsset(documentId: String, assetName: String): File?
 
     suspend fun loadDocument(documentId: String): Document
 
