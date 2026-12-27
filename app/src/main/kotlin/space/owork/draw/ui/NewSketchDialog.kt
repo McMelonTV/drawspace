@@ -23,19 +23,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import space.owork.draw.R
 import space.owork.draw.engine.CanvasMode
 import space.owork.draw.engine.CanvasPreset
 import space.owork.draw.engine.CanvasPresets
+import space.owork.draw.labelFor
 import space.owork.draw.ui.theme.LocalGlass
 import space.owork.draw.ui.theme.glassSurface
 
-private enum class NewCanvasTab(val label: String) {
-    INFINITE("Infinite Canvas"),
-    FIXED("Fixed Size"),
+private enum class NewCanvasTab(val labelRes: Int) {
+    INFINITE(R.string.infinite_canvas),
+    FIXED(R.string.fixed_size),
 }
 
 @Composable
@@ -43,6 +46,7 @@ fun NewSketchDialog(
     onDismiss: () -> Unit,
     onCreate: (title: String, mode: CanvasMode) -> Unit,
 ) {
+    val res = LocalResources.current
     val p = LocalGlass.current
     var title by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf(NewCanvasTab.INFINITE) }
@@ -52,7 +56,7 @@ fun NewSketchDialog(
     var customDpi by remember { mutableStateOf("300") }
 
     GlassModal(
-        title = "New Sketch",
+        title = res.getString(R.string.new_sketch),
         onDismiss = onDismiss,
         maxWidth = 540.dp,
         maxHeight = 620.dp,
@@ -64,19 +68,19 @@ fun NewSketchDialog(
             GlassSegmentedTabs(
                 options = NewCanvasTab.entries,
                 selected = tab,
-                labelOf = { it.label },
+                labelOf = { res.getString(it.labelRes) },
                 onSelect = { tab = it },
             )
 
             if (tab == NewCanvasTab.INFINITE) {
                 Text(
-                    text = "Boundless world-space canvas with an adaptive dot grid. Pan and zoom freely in any direction.",
+                    text = res.getString(R.string.infinite_canvas_description),
                     color = p.secondary,
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
                 )
             } else {
-                GlassSectionLabel("Presets")
+                GlassSectionLabel(res.getString(R.string.presets))
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     modifier = Modifier
@@ -103,7 +107,7 @@ fun NewSketchDialog(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             Text(
-                                text = preset.label,
+                                text = res.labelFor(preset),
                                 color = if (selected) p.onActive else p.text,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -124,7 +128,7 @@ fun NewSketchDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Width (px)", color = p.secondary, fontSize = 11.sp)
+                        Text(res.getString(R.string.width_px), color = p.secondary, fontSize = 11.sp)
                         GlassTextField(
                             value = customWidth,
                             onValueChange = {
@@ -136,7 +140,7 @@ fun NewSketchDialog(
                         )
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Height (px)", color = p.secondary, fontSize = 11.sp)
+                        Text(res.getString(R.string.height_px), color = p.secondary, fontSize = 11.sp)
                         GlassTextField(
                             value = customHeight,
                             onValueChange = {
@@ -163,11 +167,11 @@ fun NewSketchDialog(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                GlassSectionLabel("Name (optional)")
+                GlassSectionLabel(res.getString(R.string.name_optional))
                 GlassTextField(
                     value = title,
                     onValueChange = { title = it },
-                    placeholder = "Unnamed Sketch",
+                    placeholder = res.getString(R.string.unnamed_sketch),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -176,9 +180,9 @@ fun NewSketchDialog(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
             ) {
-                GlassButton(label = "Cancel", onClick = onDismiss)
+                GlassButton(label = res.getString(R.string.action_cancel), onClick = onDismiss)
                 GlassButton(
-                    label = "Create",
+                    label = res.getString(R.string.action_create),
                     primary = true,
                     onClick = {
                         val mode = if (tab == NewCanvasTab.INFINITE) {
@@ -189,7 +193,7 @@ fun NewSketchDialog(
                             val dpi = customDpi.toIntOrNull()?.coerceIn(72, 1200) ?: 300
                             CanvasMode.Fixed(w, h, dpi)
                         }
-                        onCreate(title.trim().ifEmpty { "Unnamed Sketch" }, mode)
+                        onCreate(title.trim().ifEmpty { res.getString(R.string.unnamed_sketch) }, mode)
                     },
                 )
             }

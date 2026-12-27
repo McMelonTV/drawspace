@@ -28,10 +28,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import space.owork.draw.AppUiState
+import space.owork.draw.R
 import space.owork.draw.storage.CheckpointInfo
 import space.owork.draw.ui.theme.LocalGlass
 import space.owork.draw.ui.theme.glassSurface
@@ -46,12 +48,13 @@ fun VersionHistoryModal(
     onRestoreCheckpoint: (CheckpointInfo) -> Unit,
     onRequestCheckpointPreview: (String) -> Unit,
 ) {
+    val res = LocalResources.current
     val p = LocalGlass.current
     var snapshotLabel by remember { mutableStateOf("") }
 
     GlassModal(
-        title = "Version History",
-        subtitle = "${state.history.size} saved checkpoints · added strokes highlighted",
+        title = res.getString(R.string.version_history),
+        subtitle = res.getString(R.string.history_summary, state.history.size),
         onDismiss = onDismiss,
         maxWidth = 560.dp,
         maxHeight = 620.dp,
@@ -64,15 +67,15 @@ fun VersionHistoryModal(
             GlassTextField(
                 value = snapshotLabel,
                 onValueChange = { snapshotLabel = it },
-                placeholder = "Name a new snapshot…",
+                placeholder = res.getString(R.string.name_a_new_snapshot),
                 modifier = Modifier.weight(1f),
             )
             GlassButton(
-                label = "Save",
+                label = res.getString(R.string.action_save),
                 icon = Icons.Outlined.BookmarkAdd,
                 primary = snapshotLabel.isNotBlank(),
                 onClick = {
-                    val label = snapshotLabel.trim().ifEmpty { "Snapshot" }
+                    val label = snapshotLabel.trim().ifEmpty { res.getString(R.string.snapshot) }
                     snapshotLabel = ""
                     onSaveSnapshot(label)
                 },
@@ -156,7 +159,7 @@ fun VersionHistoryModal(
                         val stats = buildString {
                             append(ts)
                             if (preview != null) {
-                                append(" · ${preview.strokeCount} strokes")
+                                append(res.getString(R.string.stroke_suffix, preview.strokeCount))
                                 if (addedIds.isNotEmpty()) append(" (+${addedIds.size})")
                                 if (removedCount > 0) append(" (-$removedCount)")
                             }
@@ -170,7 +173,7 @@ fun VersionHistoryModal(
                     }
 
                     GlassButton(
-                        label = "Restore",
+                        label = res.getString(R.string.action_restore),
                         height = 34.dp,
                         onClick = {
                             onDismiss()

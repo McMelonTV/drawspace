@@ -31,12 +31,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import space.owork.draw.R
+import space.owork.draw.descriptionFor
 import space.owork.draw.engine.AntiAliasingMode
 import space.owork.draw.engine.AppSettings
 import space.owork.draw.engine.AppTheme
@@ -45,6 +47,7 @@ import space.owork.draw.engine.CanvasLockMode
 import space.owork.draw.engine.EraserMode
 import space.owork.draw.engine.StrokeSmoothingLevel
 import space.owork.draw.engine.StylusButtonAction
+import space.owork.draw.labelFor
 import space.owork.draw.ui.theme.LocalGlass
 import space.owork.draw.ui.theme.glassSurface
 import kotlin.math.roundToInt
@@ -59,6 +62,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
 ) {
+    val res = LocalResources.current
     val p = LocalGlass.current
 
     Box(
@@ -90,12 +94,12 @@ fun SettingsScreen(
                 ) {
                     GlassIconButton(
                         icon = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = "Back",
+                        contentDescription = res.getString(R.string.action_back),
                         size = 40.dp,
                         onClick = onBack,
                     )
                     Text(
-                        text = "Settings",
+                        text = res.getString(R.string.settings),
                         color = p.text,
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Bold,
@@ -151,15 +155,15 @@ fun SettingsScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                GlassSettingsCard(title = "Appearance") {
-                    Text("App Theme", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                GlassSettingsCard(title = res.getString(R.string.appearance)) {
+                    Text(res.getString(R.string.app_theme), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         AppTheme.entries.forEach { t ->
                             GlassChip(
-                                label = if (t == AppTheme.BLACK) "Black (AMOLED)" else t.label,
+                                label = if (t == AppTheme.BLACK) res.getString(R.string.black_amoled) else res.labelFor(t),
                                 selected = settings.appTheme == t,
                                 onClick = { onUpdateSettings { it.copy(appTheme = t) } },
                             )
@@ -174,9 +178,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text("Left-Handed Layout", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(res.getString(R.string.left_handed_layout), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Moves the floating tool bar to the right edge so your palm stays clear.",
+                                res.getString(R.string.left_handed_description),
                                 color = p.secondary,
                                 fontSize = 12.5.sp,
                             )
@@ -188,16 +192,16 @@ fun SettingsScreen(
                     }
                 }
 
-                GlassSettingsCard(title = "Rendering & Line Quality") {
-                    Text("Line Anti-Aliasing", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text(settings.antiAliasing.description, color = p.secondary, fontSize = 12.5.sp)
+                GlassSettingsCard(title = res.getString(R.string.rendering_line_quality)) {
+                    Text(res.getString(R.string.line_anti_aliasing), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(res.descriptionFor(settings.antiAliasing), color = p.secondary, fontSize = 12.5.sp)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         AntiAliasingMode.entries.forEach { mode ->
                             GlassChip(
-                                label = mode.label,
+                                label = res.labelFor(mode),
                                 selected = settings.antiAliasing == mode,
                                 onClick = { onUpdateSettings { it.copy(antiAliasing = mode) } },
                             )
@@ -206,9 +210,9 @@ fun SettingsScreen(
 
                     GlassDivider(Modifier.padding(vertical = 4.dp))
 
-                    Text("Stroke Smoothing", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(res.getString(R.string.stroke_smoothing), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Damps stylus micro-jitter on thin lines while staying responsive.",
+                        res.getString(R.string.stroke_smoothing_description),
                         color = p.secondary,
                         fontSize = 12.5.sp,
                     )
@@ -218,7 +222,7 @@ fun SettingsScreen(
                     ) {
                         StrokeSmoothingLevel.entries.forEach { lvl ->
                             GlassChip(
-                                label = lvl.label,
+                                label = res.labelFor(lvl),
                                 selected = settings.strokeSmoothing == lvl,
                                 onClick = { onUpdateSettings { it.copy(strokeSmoothing = lvl) } },
                             )
@@ -233,9 +237,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text("Round Turns & Line Ends", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(res.getString(R.string.round_turns_line_ends), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Trims stylus lift hooks and rounds sharp corners on pen-up.",
+                                res.getString(R.string.round_turns_description),
                                 color = p.secondary,
                                 fontSize = 12.5.sp,
                             )
@@ -247,16 +251,16 @@ fun SettingsScreen(
                     }
                 }
 
-                GlassSettingsCard(title = "Stylus & Navigation") {
+                GlassSettingsCard(title = res.getString(R.string.stylus_navigation)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text("Stylus-Only Mode by Default", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(res.getString(R.string.stylus_only_mode_by_default), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Disables single-finger drawing by default; 2-finger pan/zoom/rotate stays active.",
+                                res.getString(R.string.stylus_only_description),
                                 color = p.secondary,
                                 fontSize = 12.5.sp,
                             )
@@ -269,15 +273,15 @@ fun SettingsScreen(
 
                     GlassDivider(Modifier.padding(vertical = 4.dp))
 
-                    Text("Eraser Mode", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text(settings.eraserMode.description, color = p.secondary, fontSize = 12.5.sp)
+                    Text(res.getString(R.string.eraser_mode), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(res.descriptionFor(settings.eraserMode), color = p.secondary, fontSize = 12.5.sp)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         EraserMode.entries.forEach { mode ->
                             GlassChip(
-                                label = mode.label,
+                                label = res.labelFor(mode),
                                 selected = settings.eraserMode == mode,
                                 onClick = { onUpdateSettings { it.copy(eraserMode = mode) } },
                             )
@@ -292,9 +296,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text("Pressure Eraser", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(res.getString(R.string.pressure_eraser), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Hold the pen still, then press firmly to switch to the eraser; lift to go back to writing.",
+                                res.getString(R.string.pressure_eraser_description),
                                 color = p.secondary,
                                 fontSize = 12.5.sp,
                             )
@@ -311,7 +315,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Press Threshold", color = p.secondary, fontSize = 12.5.sp)
+                            Text(res.getString(R.string.press_threshold), color = p.secondary, fontSize = 12.5.sp)
                             GlassSlider(
                                 value = settings.pressureEraserThreshold,
                                 onValueChange = { v -> onUpdateSettings { it.copy(pressureEraserThreshold = v) } },
@@ -329,15 +333,15 @@ fun SettingsScreen(
 
                     GlassDivider(Modifier.padding(vertical = 4.dp))
 
-                    Text("Stylus Side Button", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text(settings.stylusButtonAction.description, color = p.secondary, fontSize = 12.5.sp)
+                    Text(res.getString(R.string.stylus_side_button), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(res.descriptionFor(settings.stylusButtonAction), color = p.secondary, fontSize = 12.5.sp)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StylusButtonAction.entries.forEach { action ->
                             GlassChip(
-                                label = action.label,
+                                label = res.labelFor(action),
                                 selected = settings.stylusButtonAction == action,
                                 onClick = { onUpdateSettings { it.copy(stylusButtonAction = action) } },
                             )
@@ -352,9 +356,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text("Multi-Finger Tap Gestures", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(res.getString(R.string.multi_finger_tap_gestures), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "2-finger tap to undo, 3-finger tap to redo, and 4-finger tap to toggle Zen mode.",
+                                res.getString(R.string.multi_finger_gestures_description),
                                 color = p.secondary,
                                 fontSize = 12.5.sp,
                             )
@@ -373,9 +377,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text("Long-Press Eyedropper", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(res.getString(R.string.long_press_eyedropper), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Press and hold one finger on the canvas to sample a color with the loupe.",
+                                res.getString(R.string.eyedropper_description),
                                 color = p.secondary,
                                 fontSize = 12.5.sp,
                             )
@@ -388,14 +392,14 @@ fun SettingsScreen(
 
                     GlassDivider(Modifier.padding(vertical = 4.dp))
 
-                    Text("Default Canvas Lock Mode", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(res.getString(R.string.default_canvas_lock_mode), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         CanvasLockMode.entries.forEach { mode ->
                             GlassChip(
-                                label = mode.label,
+                                label = res.labelFor(mode),
                                 selected = settings.defaultLockMode == mode,
                                 onClick = { onUpdateSettings { it.copy(defaultLockMode = mode) } },
                             )
@@ -408,9 +412,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                            Text("Lock Panning", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(res.getString(R.string.lock_panning), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Prevents 2-finger panning across the canvas.",
+                                res.getString(R.string.lock_panning_description),
                                 color = p.secondary,
                                 fontSize = 12.5.sp,
                             )
@@ -422,15 +426,15 @@ fun SettingsScreen(
                     }
                 }
 
-                GlassSettingsCard(title = "New Canvas Defaults") {
-                    Text("Default Background Pattern", color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                GlassSettingsCard(title = res.getString(R.string.new_canvas_defaults)) {
+                    Text(res.getString(R.string.default_background_pattern), color = p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         BackgroundPattern.entries.forEach { pat ->
                             GlassChip(
-                                label = pat.label,
+                                label = res.labelFor(pat),
                                 selected = settings.defaultPattern == pat,
                                 onClick = { onUpdateSettings { it.copy(defaultPattern = pat) } },
                             )
@@ -440,7 +444,7 @@ fun SettingsScreen(
                     if (settings.defaultPattern != BackgroundPattern.BLANK) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                "Default Pattern Spacing · ${settings.defaultPatternSpacingPx.roundToInt()} px",
+                                res.getString(R.string.default_spacing, settings.defaultPatternSpacingPx.roundToInt()),
                                 color = p.secondary,
                                 fontSize = 12.sp,
                             )

@@ -103,6 +103,7 @@ data class AppUiState(
 }
 
 class DrawspaceViewModel(application: Application) : AndroidViewModel(application) {
+    private val res get() = getApplication<Application>().resources
     private val prefs = application.getSharedPreferences("drawspace_prefs", Context.MODE_PRIVATE)
     private val workspaceDir = File(application.filesDir, "workspaces/default")
     private val exportDir = File(application.filesDir, "exports")
@@ -124,6 +125,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
     private val initialSettings = loadSavedSettings()
     private val _uiState = MutableStateFlow(
         AppUiState(
+            saveStatus = res.getString(R.string.saved),
             settings = initialSettings,
             allowFingerDrawing = !initialSettings.stylusOnlyDefault,
             lockMode = initialSettings.defaultLockMode,
@@ -187,14 +189,14 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             spacingPx = s.defaultPatternSpacingPx,
         )
         // Enter canvas immediately (0ms) and persist creation commit asynchronously.
-        val doc = Document.createNew(title = title.trim().ifEmpty { "Unnamed Sketch" }, canvasMode = mode, background = bg)
+        val doc = Document.createNew(title = title.trim().ifEmpty { res.getString(R.string.unnamed_sketch) }, canvasMode = mode, background = bg)
         sessionDocuments[doc.id] = doc
         commandStack.clear()
         strokesSinceCheckpoint = 0
         openDocumentSync(doc)
 
         viewModelScope.launch {
-            store.checkpoint(doc, label = "Create sketch: ${doc.title}", isNamedSnapshot = true)
+            store.checkpoint(doc, label = res.getString(R.string.create_sketch, doc.title), isNamedSnapshot = true)
             refreshWorkspace()
             val history = store.listHistory(doc.id)
             _uiState.update { st -> if (st.activeDocument?.id == doc.id) st.copy(history = history) else st }
@@ -240,13 +242,13 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 _uiState.update {
                     it.copy(
                         isImportingPdf = false,
-                        snackbarMessage = "Imported \"${doc.title}\" ($pageCount page${if (pageCount == 1) "" else "s"})",
+                        snackbarMessage = res.getQuantityString(R.plurals.imported_pdf, pageCount, pageCount, doc.title),
                     )
                 }
             }.onFailure { err ->
                 val msg = when (err) {
-                    is SecurityException -> "Password-protected PDFs aren't supported yet"
-                    else -> "PDF import failed: ${err.message ?: "unreadable file"}"
+                    is SecurityException -> res.getString(R.string.pdf_password_unsupported)
+                    else -> res.getString(R.string.pdf_import_failed, err.message ?: res.getString(R.string.unreadable_file))
                 }
                 _uiState.update { it.copy(isImportingPdf = false, snackbarMessage = msg) }
             }
@@ -300,14 +302,14 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun renameActiveDocument(newTitle: String) {
         viewModelScope.launch {
             val doc = _uiState.value.activeDocument ?: return@launch
-            val cleaned = newTitle.trim().ifEmpty { "Unnamed Sketch" }
+            val cleaned = newTitle.trim().ifEmpty { res.getString(R.string.unnamed_sketch) }
             if (cleaned == doc.title) return@launch
             val renamed = doc.copy(meta = doc.meta.copy(title = cleaned, updatedAtMs = System.currentTimeMillis()))
             sessionDocuments[renamed.id] = renamed
-            _uiState.update { it.copy(activeDocument = renamed, saveStatus = "Saving…") }
-            store.checkpoint(renamed, label = "Renamed to $cleaned", isNamedSnapshot = false)
+            _uiState.update { it.copy(activeDocument = renamed, saveStatus = res.getString(R.string.saving)) }
+            store.checkpoint(renamed, label = res.getString(R.string.renamed, cleaned), isNamedSnapshot = false)
             val history = store.listHistory(renamed.id)
-            _uiState.update { it.copy(history = history, saveStatus = "Saved") }
+            _uiState.update { it.copy(history = history, saveStatus = res.getString(R.string.saved)) }
         }
     }
 
@@ -391,7 +393,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 activeDocument = updated,
                 activeColorArgb = adaptInkColor(state.activeColorArgb, updated, appTheme),
                 hidePatternTemporarily = if (nextBg.pattern != doc.meta.background.pattern) false else state.hidePatternTemporarily,
-                saveStatus = "Autosaving…",
+                saveStatus = res.getString(R.string.autosaving),
             )
         }
         hasDirtyBackground = true
@@ -400,9 +402,9 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             delay(800L)
             val latest = _uiState.value.activeDocument ?: return@launch
             hasDirtyBackground = false
-            store.checkpoint(latest, label = "Updated canvas background", isNamedSnapshot = false)
+            store.checkpoint(latest, label = res.getString(R.string.updated_canvas_background), isNamedSnapshot = false)
             val history = store.listHistory(latest.id)
-            _uiState.update { it.copy(history = history, saveStatus = "Saved") }
+            _uiState.update { it.copy(history = history, saveStatus = res.getString(R.string.saved)) }
         }
     }
 
@@ -429,7 +431,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
     fun addColorToPalette(argb: Int) {
         val current = _uiState.value.palette
         if (current.swatches.any { it.argb == argb }) {
-            _uiState.update { it.copy(snackbarMessage = "Color already in palette") }
+            _uiState.update { it.copy(snackbarMessage = res.getString(R.string.color_already_in_palette)) }
             return
         }
         val hex = "#%06X".format(argb and 0xFFFFFF)
@@ -501,7 +503,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             state.copy(
                 lockMode = nextMode,
                 settings = updatedSettings,
-                snackbarMessage = "Canvas: ${nextMode.label}",
+                snackbarMessage = res.getString(R.string.canvas_mode, res.labelFor(nextMode)),
             )
         }
     }
@@ -630,14 +632,14 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             idleCheckpointJob?.cancel()
             pendingDeltas.clear()
             strokesSinceCheckpoint = 0
-            _uiState.update { it.copy(saveStatus = "Saving snapshot…") }
-            store.checkpoint(doc, label = label.ifBlank { "Snapshot" }, isNamedSnapshot = true)
+            _uiState.update { it.copy(saveStatus = res.getString(R.string.saving_snapshot)) }
+            store.checkpoint(doc, label = label.ifBlank { res.getString(R.string.snapshot) }, isNamedSnapshot = true)
             val history = store.listHistory(doc.id)
             _uiState.update {
                 it.copy(
                     history = history,
-                    saveStatus = "Snapshot saved",
-                    snackbarMessage = "Saved snapshot \"$label\"",
+                    saveStatus = res.getString(R.string.snapshot_saved),
+                    snackbarMessage = res.getString(R.string.saved_snapshot, label),
                 )
             }
         }
@@ -651,7 +653,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             commandStack.restore(restored.undoStack)
             pendingDeltas.clear()
             strokesSinceCheckpoint = 0
-            store.checkpoint(restored, label = "Restored: ${checkpoint.label}", isNamedSnapshot = false)
+            store.checkpoint(restored, label = res.getString(R.string.restore_checkpoint, checkpoint.label), isNamedSnapshot = false)
             val history = store.listHistory(restored.id)
             _uiState.update {
                 it.copy(
@@ -659,8 +661,8 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     canUndo = commandStack.canUndo,
                     canRedo = commandStack.canRedo,
                     history = history,
-                    saveStatus = "Restored",
-                    snackbarMessage = "Restored \"${checkpoint.label}\"",
+                    saveStatus = res.getString(R.string.restored),
+                    snackbarMessage = res.getString(R.string.restored_name, checkpoint.label),
                 )
             }
         }
@@ -672,10 +674,10 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             runCatching { store.createVariation(name, switchToIt = true) }
                 .onSuccess { v ->
                     refreshWorkspace()
-                    _uiState.update { it.copy(snackbarMessage = "Switched to variation \"${v.name}\"") }
+                    _uiState.update { it.copy(snackbarMessage = res.getString(R.string.switched_variation, v.name)) }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not create variation") }
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: res.getString(R.string.could_not_create_variation)) }
                 }
         }
     }
@@ -685,7 +687,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             checkpointIfDirty(label = null, isNamed = false)
             store.switchVariation(name)
             refreshWorkspace()
-            _uiState.update { it.copy(snackbarMessage = "Workspace variation: $name") }
+            _uiState.update { it.copy(snackbarMessage = res.getString(R.string.variation, name)) }
         }
     }
 
@@ -726,9 +728,9 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             }.onSuccess { name ->
-                _uiState.update { it.copy(snackbarMessage = "Saved to Pictures/Drawspace/$name") }
+                _uiState.update { it.copy(snackbarMessage = res.getString(R.string.saved_path, name)) }
             }.onFailure { err ->
-                _uiState.update { it.copy(snackbarMessage = "PNG save failed: ${err.message ?: "unknown error"}") }
+                _uiState.update { it.copy(snackbarMessage = res.getString(R.string.png_save_failed, err.message ?: res.getString(R.string.unknown_error))) }
             }
         }
     }
@@ -755,7 +757,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }.onSuccess { payload ->
                 _uiState.update { it.copy(pendingShare = payload) }
             }.onFailure { err ->
-                _uiState.update { it.copy(snackbarMessage = "PNG share failed: ${err.message ?: "unknown error"}") }
+                _uiState.update { it.copy(snackbarMessage = res.getString(R.string.png_share_failed, err.message ?: res.getString(R.string.unknown_error))) }
             }
         }
     }
@@ -766,10 +768,10 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             val doc = state.activeDocument ?: return@launch
             val pdfFile = resolveActivePdfFileOrNull(doc, state.activePdfFile)
             if (pdfFile == null) {
-                _uiState.update { it.copy(snackbarMessage = "Source PDF file is unavailable") }
+                _uiState.update { it.copy(snackbarMessage = res.getString(R.string.source_pdf_file_is_unavailable)) }
                 return@launch
             }
-            _uiState.update { it.copy(saveStatus = "Exporting PDF…") }
+            _uiState.update { it.copy(saveStatus = res.getString(R.string.exporting_pdf)) }
             runCatching {
                 withContext(Dispatchers.IO) {
                     ExportHelper.prepareShareAnnotatedPdf(
@@ -780,12 +782,12 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             }.onSuccess { payload ->
-                _uiState.update { it.copy(pendingShare = payload, saveStatus = "Saved") }
+                _uiState.update { it.copy(pendingShare = payload, saveStatus = res.getString(R.string.saved)) }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
-                        saveStatus = "Saved",
-                        snackbarMessage = "PDF share failed: ${err.message ?: "unknown error"}",
+                        saveStatus = res.getString(R.string.saved),
+                        snackbarMessage = res.getString(R.string.pdf_share_failed, err.message ?: res.getString(R.string.unknown_error)),
                     )
                 }
             }
@@ -798,10 +800,10 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             val doc = state.activeDocument ?: return@launch
             val pdfFile = resolveActivePdfFileOrNull(doc, state.activePdfFile)
             if (pdfFile == null) {
-                _uiState.update { it.copy(snackbarMessage = "Source PDF file is unavailable") }
+                _uiState.update { it.copy(snackbarMessage = res.getString(R.string.source_pdf_file_is_unavailable)) }
                 return@launch
             }
-            _uiState.update { it.copy(saveStatus = "Exporting PDF…") }
+            _uiState.update { it.copy(saveStatus = res.getString(R.string.exporting_pdf)) }
             runCatching {
                 withContext(Dispatchers.IO) {
                     ExportHelper.writeAnnotatedPdfToUri(
@@ -812,12 +814,12 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             }.onSuccess {
-                _uiState.update { it.copy(saveStatus = "Saved", snackbarMessage = "Saved annotated PDF") }
+                _uiState.update { it.copy(saveStatus = res.getString(R.string.saved), snackbarMessage = res.getString(R.string.saved_annotated_pdf)) }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
-                        saveStatus = "Saved",
-                        snackbarMessage = "PDF export failed: ${err.message ?: "unknown error"}",
+                        saveStatus = res.getString(R.string.saved),
+                        snackbarMessage = res.getString(R.string.pdf_export_failed, err.message ?: res.getString(R.string.unknown_error)),
                     )
                 }
             }
@@ -850,7 +852,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
             }.onSuccess { payload ->
                 _uiState.update { it.copy(pendingShare = payload) }
             }.onFailure { err ->
-                _uiState.update { it.copy(snackbarMessage = "SVG share failed: ${err.message ?: "unknown error"}") }
+                _uiState.update { it.copy(snackbarMessage = res.getString(R.string.svg_share_failed, err.message ?: res.getString(R.string.unknown_error))) }
             }
         }
     }
@@ -870,9 +872,9 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 }
             }.onSuccess {
-                _uiState.update { it.copy(snackbarMessage = "Saved SVG vector") }
+                _uiState.update { it.copy(snackbarMessage = res.getString(R.string.saved_svg_vector)) }
             }.onFailure { err ->
-                _uiState.update { it.copy(snackbarMessage = "SVG save failed: ${err.message ?: "unknown error"}") }
+                _uiState.update { it.copy(snackbarMessage = res.getString(R.string.svg_save_failed, err.message ?: res.getString(R.string.unknown_error))) }
             }
         }
     }
@@ -921,7 +923,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 canRedo = commandStack.canRedo,
                 history = emptyList(),
                 historyPreviews = emptyMap(),
-                saveStatus = "Saved",
+                saveStatus = res.getString(R.string.saved),
             )
         }
         val docId = doc.id
@@ -956,7 +958,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 activeDocument = nextDoc,
                 canUndo = commandStack.canUndo,
                 canRedo = commandStack.canRedo,
-                saveStatus = "Autosaving…",
+                saveStatus = res.getString(R.string.autosaving),
             )
         }
 
@@ -983,7 +985,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (batch.isNotEmpty()) {
             store.flushDeltas(docId, batch)
         }
-        _uiState.update { it.copy(saveStatus = "Saved") }
+        _uiState.update { it.copy(saveStatus = res.getString(R.string.saved)) }
     }
 
     private suspend fun checkpointIfDirty(label: String?, isNamed: Boolean) {
@@ -997,7 +999,7 @@ class DrawspaceViewModel(application: Application) : AndroidViewModel(applicatio
         hasDirtyBackground = false
         store.checkpoint(doc, label = label, isNamedSnapshot = isNamed)
         val history = store.listHistory(doc.id)
-        _uiState.update { it.copy(history = history, saveStatus = "Checkpointed") }
+        _uiState.update { it.copy(history = history, saveStatus = res.getString(R.string.checkpointed)) }
     }
 
     private suspend fun refreshWorkspace() {

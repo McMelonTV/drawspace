@@ -68,6 +68,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke as DrawStroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -88,6 +89,7 @@ import space.owork.draw.engine.Stroke
 import space.owork.draw.engine.ToolType
 import space.owork.draw.engine.ViewportCamera
 import space.owork.draw.engine.WorldRect
+import space.owork.draw.labelFor
 import space.owork.draw.renderer.DrawspaceSurfaceView
 import space.owork.draw.storage.CheckpointInfo
 import space.owork.draw.ui.theme.LocalGlass
@@ -143,6 +145,7 @@ fun CanvasScreen(
 ) {
     val doc = state.activeDocument ?: return
     val pdfMode = doc.canvasMode as? CanvasMode.Pdf
+    val res = LocalResources.current
     val p = LocalGlass.current
     val leftHanded = state.settings.leftHandedUi
     var surfaceRef by remember { mutableStateOf<DrawspaceSurfaceView?>(null) }
@@ -294,7 +297,7 @@ fun CanvasScreen(
                 ) {
                     GlassIconButton(
                         icon = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = "Back to workspace",
+                        contentDescription = res.getString(R.string.back_to_workspace),
                         size = 36.dp,
                         subtle = true,
                         onClick = onBack,
@@ -322,9 +325,9 @@ fun CanvasScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val modeText = when (val m = doc.canvasMode) {
-                                CanvasMode.Infinite -> "Infinite"
+                                CanvasMode.Infinite -> res.getString(R.string.action_infinite)
                                 is CanvasMode.Fixed -> "${m.widthPx}×${m.heightPx}"
-                                is CanvasMode.Pdf -> "PDF · ${m.source.pageCount}p"
+                                is CanvasMode.Pdf -> res.getString(R.string.pdf_badge, m.source.pageCount)
                             }
                             Text(
                                 text = "$modeText · ${(state.cameraZoom * 100).roundToInt()}% · ${state.saveStatus}",
@@ -336,7 +339,7 @@ fun CanvasScreen(
                         }
                         Icon(
                             Icons.Outlined.ExpandMore,
-                            contentDescription = "Document and canvas options",
+                            contentDescription = res.getString(R.string.document_and_canvas_options),
                             tint = p.secondary,
                             modifier = Modifier.size(18.dp),
                         )
@@ -356,7 +359,7 @@ fun CanvasScreen(
                     ) {
                         GlassIconButton(
                             icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                            contentDescription = "Previous page",
+                            contentDescription = res.getString(R.string.previous_page),
                             enabled = currentPage > 0,
                             subtle = true,
                             size = 32.dp,
@@ -378,7 +381,7 @@ fun CanvasScreen(
                         )
                         GlassIconButton(
                             icon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = "Next page",
+                            contentDescription = res.getString(R.string.next_page),
                             enabled = currentPage < pageCount - 1,
                             subtle = true,
                             size = 32.dp,
@@ -397,7 +400,7 @@ fun CanvasScreen(
                 ) {
                     GlassIconButton(
                         icon = if (state.allowFingerDrawing) Icons.Outlined.TouchApp else Icons.Outlined.Draw,
-                        contentDescription = if (state.allowFingerDrawing) "Finger & Stylus draw" else "Stylus-only draw",
+                        contentDescription = if (state.allowFingerDrawing) res.getString(R.string.finger_stylus_draw) else res.getString(R.string.stylus_only_draw),
                         active = !state.allowFingerDrawing,
                         subtle = state.allowFingerDrawing,
                         size = 36.dp,
@@ -421,7 +424,7 @@ fun CanvasScreen(
                     ) {
                         Icon(
                             imageVector = if (isLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
-                            contentDescription = state.lockMode.label,
+                            contentDescription = res.labelFor(state.lockMode),
                             tint = if (isLocked) p.onActive else p.secondary,
                             modifier = Modifier.size(18.dp),
                         )
@@ -438,7 +441,7 @@ fun CanvasScreen(
                     if (abs(state.cameraRotationRad) > 0.02f) {
                         GlassIconButton(
                             icon = Icons.Outlined.ScreenRotationAlt,
-                            contentDescription = "Reset rotation to 0°",
+                            contentDescription = res.getString(R.string.reset_rotation_to_0),
                             active = true,
                             size = 36.dp,
                             onClick = { surfaceRef?.resetRotation() },
@@ -448,7 +451,7 @@ fun CanvasScreen(
                     if (pdfMode == null && doc.meta.background.pattern != BackgroundPattern.BLANK) {
                         GlassIconButton(
                             icon = if (state.hidePatternTemporarily) Icons.Outlined.GridOff else Icons.Outlined.GridOn,
-                            contentDescription = if (state.hidePatternTemporarily) "Show background pattern" else "Hide background pattern temporarily",
+                            contentDescription = if (state.hidePatternTemporarily) res.getString(R.string.show_background_pattern) else res.getString(R.string.hide_background_pattern_temporarily),
                             active = state.hidePatternTemporarily,
                             subtle = !state.hidePatternTemporarily,
                             size = 36.dp,
@@ -458,21 +461,21 @@ fun CanvasScreen(
 
                     GlassIconButton(
                         icon = Icons.Outlined.CenterFocusStrong,
-                        contentDescription = "Fit canvas to screen",
+                        contentDescription = res.getString(R.string.fit_canvas_to_screen),
                         subtle = true,
                         size = 36.dp,
                         onClick = { surfaceRef?.fitToView() },
                     )
                     GlassIconButton(
                         icon = Icons.Outlined.History,
-                        contentDescription = "Version history",
+                        contentDescription = res.getString(R.string.version_history),
                         subtle = true,
                         size = 36.dp,
                         onClick = { showHistoryModal = true },
                     )
                     GlassIconButton(
                         icon = Icons.Outlined.Fullscreen,
-                        contentDescription = "Hide UI (Zen mode)",
+                        contentDescription = res.getString(R.string.hide_ui_zen_mode),
                         subtle = true,
                         size = 36.dp,
                         onClick = onToggleZenMode,
@@ -502,7 +505,7 @@ fun CanvasScreen(
             ) {
                 GlassIconButton(
                     icon = Icons.Outlined.Edit,
-                    contentDescription = "Pen",
+                    contentDescription = res.getString(R.string.pen),
                     active = state.activeTool == ToolType.PEN,
                     subtle = state.activeTool != ToolType.PEN,
                     size = 42.dp,
@@ -510,7 +513,7 @@ fun CanvasScreen(
                 )
                 GlassIconButton(
                     icon = Icons.Outlined.BorderColor,
-                    contentDescription = "Pencil",
+                    contentDescription = res.getString(R.string.pencil),
                     active = state.activeTool == ToolType.PENCIL,
                     subtle = state.activeTool != ToolType.PENCIL,
                     size = 42.dp,
@@ -518,7 +521,7 @@ fun CanvasScreen(
                 )
                 GlassIconButton(
                     icon = Icons.Outlined.Brush,
-                    contentDescription = "Marker",
+                    contentDescription = res.getString(R.string.marker),
                     active = state.activeTool == ToolType.MARKER,
                     subtle = state.activeTool != ToolType.MARKER,
                     size = 42.dp,
@@ -526,7 +529,7 @@ fun CanvasScreen(
                 )
                 GlassIconButton(
                     painter = painterResource(R.drawable.ic_tool_line),
-                    contentDescription = "Line",
+                    contentDescription = res.getString(R.string.action_line),
                     active = state.activeTool == ToolType.LINE,
                     subtle = state.activeTool != ToolType.LINE,
                     size = 42.dp,
@@ -534,7 +537,7 @@ fun CanvasScreen(
                 )
                 GlassIconButton(
                     painter = painterResource(R.drawable.ic_tool_bucket),
-                    contentDescription = "Fill",
+                    contentDescription = res.getString(R.string.action_fill),
                     active = state.activeTool == ToolType.FILL,
                     subtle = state.activeTool != ToolType.FILL,
                     size = 42.dp,
@@ -542,7 +545,7 @@ fun CanvasScreen(
                 )
                 GlassIconButton(
                     painter = painterResource(R.drawable.ic_tool_eraser),
-                    contentDescription = "Eraser",
+                    contentDescription = res.getString(R.string.eraser),
                     active = state.activeTool == ToolType.ERASER,
                     subtle = state.activeTool != ToolType.ERASER,
                     size = 42.dp,
@@ -559,7 +562,7 @@ fun CanvasScreen(
 
                 GlassIconButton(
                     icon = Icons.AutoMirrored.Outlined.Undo,
-                    contentDescription = "Undo",
+                    contentDescription = res.getString(R.string.undo),
                     enabled = state.canUndo,
                     subtle = true,
                     size = 38.dp,
@@ -567,7 +570,7 @@ fun CanvasScreen(
                 )
                 GlassIconButton(
                     icon = Icons.AutoMirrored.Outlined.Redo,
-                    contentDescription = "Redo",
+                    contentDescription = res.getString(R.string.redo),
                     enabled = state.canRedo,
                     subtle = true,
                     size = 38.dp,
@@ -616,7 +619,7 @@ fun CanvasScreen(
                         val iconTint = if (CanvasBackground.isColorDark(state.activeColorArgb)) Color.White else Color(0xFF141417)
                         Icon(
                             Icons.Outlined.ColorLens,
-                            contentDescription = "Open color picker",
+                            contentDescription = res.getString(R.string.open_color_picker),
                             tint = iconTint.copy(alpha = 0.85f),
                             modifier = Modifier.size(16.dp),
                         )
@@ -662,7 +665,7 @@ fun CanvasScreen(
                             ) {
                                 Icon(
                                     Icons.Outlined.Add,
-                                    contentDescription = "Customize palette",
+                                    contentDescription = res.getString(R.string.customize_palette),
                                     tint = p.secondary,
                                     modifier = Modifier.size(15.dp),
                                 )
@@ -693,7 +696,7 @@ fun CanvasScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = mode.label,
+                                    text = res.labelFor(mode),
                                     color = if (isSelected) p.onActive else p.secondary,
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -707,13 +710,13 @@ fun CanvasScreen(
                 if (state.activeTool == ToolType.LINE) {
                     if (doc.meta.background.pattern != BackgroundPattern.BLANK) {
                         GlassChip(
-                            label = "Grid Snap",
+                            label = res.getString(R.string.grid_snap),
                             selected = state.snapLineToGrid,
                             onClick = onToggleSnapLineToGrid,
                         )
                     }
                     GlassChip(
-                        label = "15° Snap",
+                        label = res.getString(R.string.angle_15_snap),
                         selected = state.snapLineAngles && !state.snapLineToGrid,
                         onClick = onToggleSnapLineAngles,
                     )
@@ -781,7 +784,7 @@ fun CanvasScreen(
                 Box(modifier = Modifier.padding(4.dp)) {
                     GlassIconButton(
                         icon = Icons.Outlined.FullscreenExit,
-                        contentDescription = "Exit Zen mode",
+                        contentDescription = res.getString(R.string.exit_zen_mode),
                         subtle = true,
                         size = 36.dp,
                         onClick = onExitZenMode,
@@ -824,8 +827,8 @@ fun CanvasScreen(
             mutableStateOf((state.currentPdfPageIndex + 1).toString())
         }
         GlassModal(
-            title = "Jump to Page",
-            subtitle = "Enter a page number from 1 to $pageCount",
+            title = res.getString(R.string.jump_to_page),
+            subtitle = res.getString(R.string.page_range, pageCount),
             onDismiss = { showJumpPageModal = false },
             maxWidth = 360.dp,
         ) {
@@ -841,9 +844,9 @@ fun CanvasScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                 ) {
-                    GlassButton(label = "Cancel", onClick = { showJumpPageModal = false })
+                    GlassButton(label = res.getString(R.string.action_cancel), onClick = { showJumpPageModal = false })
                     GlassButton(
-                        label = "Go",
+                        label = res.getString(R.string.action_go),
                         primary = true,
                         onClick = {
                             val target = (pageInput.toIntOrNull() ?: 1).coerceIn(1, pageCount) - 1

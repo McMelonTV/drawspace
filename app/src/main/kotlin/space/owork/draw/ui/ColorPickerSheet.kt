@@ -42,8 +42,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import space.owork.draw.R
 import space.owork.draw.engine.ColorPalette
 import space.owork.draw.engine.ColorSwatch
 import space.owork.draw.ui.theme.LocalGlass
@@ -59,6 +61,7 @@ fun ColorPickerSheet(
     onRemoveSwatch: (Int) -> Unit,
     onResetPalette: () -> Unit,
 ) {
+    val res = LocalResources.current
     val p = LocalGlass.current
     val initialHsv = remember(initialColorArgb) {
         FloatArray(3).also { AndroidColor.colorToHSV(initialColorArgb, it) }
@@ -83,7 +86,7 @@ fun ColorPickerSheet(
     }
 
     GlassModal(
-        title = "Color & Palette",
+        title = res.getString(R.string.color_palette),
         onDismiss = onDismiss,
         maxWidth = 580.dp,
         maxHeight = 620.dp,
@@ -96,7 +99,7 @@ fun ColorPickerSheet(
                     .border(2.dp, p.swatchBorder, CircleShape),
             )
             GlassButton(
-                label = "Save Swatch",
+                label = res.getString(R.string.save_swatch),
                 icon = Icons.Outlined.Add,
                 height = 34.dp,
                 onClick = { onAddSwatch(currentArgb) },
@@ -140,7 +143,7 @@ fun ColorPickerSheet(
                     modifier = Modifier.weight(0.75f),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    GlassSectionLabel("Hex")
+                    GlassSectionLabel(res.getString(R.string.hex))
                     GlassTextField(
                         value = hexDraft,
                         onValueChange = { raw ->
@@ -167,7 +170,7 @@ fun ColorPickerSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Before", color = p.secondary, fontSize = 11.sp)
+                            Text(res.getString(R.string.action_before), color = p.secondary, fontSize = 11.sp)
                             Spacer(Modifier.height(4.dp))
                             Box(
                                 modifier = Modifier
@@ -184,7 +187,7 @@ fun ColorPickerSheet(
                             )
                         }
                         Column(Modifier.weight(1f)) {
-                            Text("New", color = p.secondary, fontSize = 11.sp)
+                            Text(res.getString(R.string.action_new), color = p.secondary, fontSize = 11.sp)
                             Spacer(Modifier.height(4.dp))
                             Box(
                                 modifier = Modifier
@@ -206,15 +209,15 @@ fun ColorPickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GlassSectionLabel("Workspace Palette · ${palette.swatches.size}")
+                GlassSectionLabel(res.getString(R.string.workspace_palette, palette.swatches.size))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassChip(
-                        label = if (editMode) "Done" else "Edit",
+                        label = if (editMode) res.getString(R.string.done) else res.getString(R.string.action_edit),
                         selected = editMode,
                         onClick = { editMode = !editMode },
                     )
                     GlassChip(
-                        label = "Reset",
+                        label = res.getString(R.string.action_reset),
                         icon = Icons.Outlined.RestartAlt,
                         selected = false,
                         onClick = onResetPalette,
@@ -259,7 +262,7 @@ fun ColorPickerSheet(
                             ) {
                                 Icon(
                                     Icons.Outlined.Close,
-                                    contentDescription = "Remove swatch",
+                                    contentDescription = res.getString(R.string.remove_swatch),
                                     tint = Color.White,
                                     modifier = Modifier.size(11.dp),
                                 )
@@ -273,7 +276,7 @@ fun ColorPickerSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
-                GlassButton(label = "Done", primary = true, onClick = onDismiss)
+                GlassButton(label = res.getString(R.string.done), primary = true, onClick = onDismiss)
             }
         }
     }

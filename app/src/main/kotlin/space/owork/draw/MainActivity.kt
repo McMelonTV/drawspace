@@ -252,7 +252,7 @@ class MainActivity : ComponentActivity() {
                                             color = p.text,
                                         )
                                         Text(
-                                            text = "Importing PDF…",
+                                            text = androidx.compose.ui.res.stringResource(R.string.importing_pdf),
                                             color = p.text,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.SemiBold,

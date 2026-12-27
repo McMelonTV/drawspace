@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import space.owork.draw.R
 import space.owork.draw.ui.theme.LocalGlass
 import space.owork.draw.ui.theme.glass
 import space.owork.draw.ui.theme.glassSurface
@@ -137,7 +139,7 @@ fun GlassModal(
                     headerActions()
                     GlassIconButton(
                         icon = Icons.Outlined.Close,
-                        contentDescription = "Close",
+                        contentDescription = LocalResources.current.getString(R.string.action_close),
                         size = 34.dp,
                         onClick = onDismiss,
                     )
@@ -598,7 +600,7 @@ fun GlassConfirmModal(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
         ) {
-            GlassButton(label = "Cancel", onClick = onDismiss)
+            GlassButton(label = LocalResources.current.getString(R.string.action_cancel), onClick = onDismiss)
             GlassButton(
                 label = confirmLabel,
                 primary = !destructive,

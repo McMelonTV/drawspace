@@ -41,11 +41,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import space.owork.draw.AppUiState
+import space.owork.draw.R
 import space.owork.draw.engine.AppTheme
 import space.owork.draw.engine.CanvasMode
 import space.owork.draw.storage.DocumentSummary
@@ -64,6 +66,7 @@ fun WorkspaceScreen(
     onRequestPdfThumbnail: (documentId: String, assetName: String) -> Unit,
     onDeleteDocument: (String) -> Unit,
 ) {
+    val res = LocalResources.current
     val p = LocalGlass.current
     var showNewDialog by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<DocumentSummary?>(null) }
@@ -93,7 +96,7 @@ fun WorkspaceScreen(
                         letterSpacing = (-0.7).sp,
                     )
                     Text(
-                        text = "${state.documents.size} sketch${if (state.documents.size == 1) "" else "es"}",
+                        text = res.getQuantityString(R.plurals.sketches, state.documents.size, state.documents.size),
                         color = p.secondary,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 2.dp),
@@ -105,24 +108,24 @@ fun WorkspaceScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     GlassButton(
-                        label = "Import PDF",
+                        label = res.getString(R.string.import_pdf),
                         icon = Icons.Outlined.PictureAsPdf,
                         onClick = onImportPdf,
                     )
                     GlassButton(
-                        label = "Quick Infinite",
+                        label = res.getString(R.string.quick_infinite),
                         icon = Icons.Outlined.AllInclusive,
-                        onClick = { onCreateDocument("Unnamed Sketch", CanvasMode.Infinite) },
+                        onClick = { onCreateDocument(res.getString(R.string.unnamed_sketch), CanvasMode.Infinite) },
                     )
                     GlassButton(
-                        label = "New Sketch",
+                        label = res.getString(R.string.new_sketch),
                         icon = Icons.Outlined.Add,
                         primary = true,
                         onClick = { showNewDialog = true },
                     )
                     GlassIconButton(
                         icon = Icons.Outlined.Settings,
-                        contentDescription = "Settings",
+                        contentDescription = res.getString(R.string.settings),
                         size = 40.dp,
                         onClick = onOpenSettings,
                     )
@@ -141,24 +144,24 @@ fun WorkspaceScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         Text(
-                            text = "Start sketching on an infinite canvas, a fixed artboard, or import a PDF to annotate.",
+                            text = res.getString(R.string.workspace_empty_description),
                             color = p.secondary,
                             fontSize = 15.sp,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             GlassButton(
-                                label = "Quick Infinite Canvas",
+                                label = res.getString(R.string.quick_infinite_canvas),
                                 icon = Icons.Outlined.AllInclusive,
                                 primary = true,
-                                onClick = { onCreateDocument("Unnamed Sketch", CanvasMode.Infinite) },
+                                onClick = { onCreateDocument(res.getString(R.string.unnamed_sketch), CanvasMode.Infinite) },
                             )
                             GlassButton(
-                                label = "Choose Fixed Size…",
+                                label = res.getString(R.string.choose_fixed_size),
                                 icon = Icons.Outlined.CropLandscape,
                                 onClick = { showNewDialog = true },
                             )
                             GlassButton(
-                                label = "Import PDF…",
+                                label = res.getString(R.string.import_pdf_dialog),
                                 icon = Icons.Outlined.PictureAsPdf,
                                 onClick = onImportPdf,
                             )
@@ -204,9 +207,9 @@ fun WorkspaceScreen(
 
     pendingDelete?.let { doc ->
         GlassConfirmModal(
-            title = "Delete \"${doc.meta.title}\"?",
-            message = "This removes the sketch from your workspace.",
-            confirmLabel = "Delete",
+            title = res.getString(R.string.delete_document, doc.meta.title),
+            message = res.getString(R.string.delete_sketch_message),
+            confirmLabel = res.getString(R.string.action_delete),
             destructive = true,
             onConfirm = {
                 pendingDelete = null
@@ -225,13 +228,14 @@ private fun DocumentCard(
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val res = LocalResources.current
     val p = LocalGlass.current
     val modeLabel = when (val mode = summary.meta.canvasMode) {
-        CanvasMode.Infinite -> "Infinite"
+        CanvasMode.Infinite -> res.getString(R.string.action_infinite)
         is CanvasMode.Fixed -> "${mode.widthPx} × ${mode.heightPx}"
         is CanvasMode.Pdf -> {
             val n = mode.source.pageCount
-            "PDF · $n page${if (n == 1) "" else "s"}"
+            res.getQuantityString(R.plurals.pdf_pages, n, n)
         }
     }
     val dateText = remember(summary.meta.updatedAtMs) {
@@ -309,7 +313,7 @@ private fun DocumentCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${summary.strokeCount} strokes · $dateText",
+                    text = res.getString(R.string.stroke_summary, summary.strokeCount, dateText),
                     color = p.secondary,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 2.dp),
@@ -317,7 +321,7 @@ private fun DocumentCard(
             }
             GlassIconButton(
                 icon = Icons.Outlined.DeleteOutline,
-                contentDescription = "Delete sketch",
+                contentDescription = res.getString(R.string.delete_sketch),
                 size = 34.dp,
                 subtle = true,
                 onClick = onDelete,

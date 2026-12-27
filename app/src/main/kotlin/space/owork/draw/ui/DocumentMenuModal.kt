@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,21 +57,23 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import space.owork.draw.AppUiState
+import space.owork.draw.R
 import space.owork.draw.engine.AppTheme
 import space.owork.draw.engine.BackgroundPattern
 import space.owork.draw.engine.CanvasBackground
 import space.owork.draw.engine.CanvasMode
 import space.owork.draw.engine.Document
+import space.owork.draw.labelFor
 import space.owork.draw.storage.DocumentSummary
 import space.owork.draw.ui.theme.LocalGlass
 import space.owork.draw.ui.theme.glass
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class DocumentModalTab(val label: String) {
-    ACTIONS("Actions"),
-    CANVAS("Canvas"),
-    EXPORT("Export"),
+private enum class DocumentModalTab(val labelRes: Int) {
+    ACTIONS(R.string.actions),
+    CANVAS(R.string.canvas),
+    EXPORT(R.string.action_export),
 }
 
 /**
@@ -99,12 +102,13 @@ fun DocumentMenuModal(
     onSharePdf: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val res = LocalResources.current
     val p = LocalGlass.current
     val pdfMode = doc.canvasMode as? CanvasMode.Pdf
     var activeTab by remember { mutableStateOf(DocumentModalTab.ACTIONS) }
     var editingTitle by remember { mutableStateOf(false) }
     var draftTitle by remember(doc.title) {
-        mutableStateOf(if (doc.title == "Unnamed Sketch") "" else doc.title)
+        mutableStateOf(if (doc.title == res.getString(R.string.unnamed_sketch)) "" else doc.title)
     }
     var showingSnapshotInput by remember { mutableStateOf(false) }
     var snapshotDraft by remember { mutableStateOf("") }
@@ -121,11 +125,11 @@ fun DocumentMenuModal(
         )
     }
     val modeLabel = when (val m = doc.canvasMode) {
-        CanvasMode.Infinite -> "Infinite Canvas"
+        CanvasMode.Infinite -> res.getString(R.string.infinite_canvas)
         is CanvasMode.Fixed -> "${m.widthPx} × ${m.heightPx} px · ${m.dpi} DPI"
         is CanvasMode.Pdf -> {
             val count = m.source.pageCount
-            "PDF Document · $count page${if (count == 1) "" else "s"}"
+            res.getQuantityString(R.plurals.pdf_document, count, count)
         }
     }
 
@@ -175,12 +179,12 @@ fun DocumentMenuModal(
                         GlassTextField(
                             value = draftTitle,
                             onValueChange = { draftTitle = it },
-                            placeholder = "Unnamed Sketch",
+                            placeholder = res.getString(R.string.unnamed_sketch),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             GlassButton(
-                                label = "Save",
+                                label = res.getString(R.string.action_save),
                                 icon = Icons.Outlined.Check,
                                 primary = true,
                                 height = 34.dp,
@@ -190,10 +194,10 @@ fun DocumentMenuModal(
                                 },
                             )
                             GlassButton(
-                                label = "Cancel",
+                                label = res.getString(R.string.action_cancel),
                                 height = 34.dp,
                                 onClick = {
-                                    draftTitle = if (doc.title == "Unnamed Sketch") "" else doc.title
+                                    draftTitle = if (doc.title == res.getString(R.string.unnamed_sketch)) "" else doc.title
                                     editingTitle = false
                                 },
                             )
@@ -225,7 +229,7 @@ fun DocumentMenuModal(
                         )
                         Icon(
                             Icons.Outlined.Edit,
-                            contentDescription = "Rename sketch",
+                            contentDescription = res.getString(R.string.rename_sketch),
                             tint = p.secondary,
                             modifier = Modifier.size(16.dp),
                         )
@@ -233,7 +237,7 @@ fun DocumentMenuModal(
                 }
 
                 Text(
-                    text = "$modeLabel\n${summary.strokeCount} strokes · ${state.saveStatus}",
+                    text = res.getString(R.string.document_summary, modeLabel, summary.strokeCount, state.saveStatus),
                     color = p.secondary,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
@@ -253,13 +257,13 @@ fun DocumentMenuModal(
                     GlassSegmentedTabs(
                         options = DocumentModalTab.entries,
                         selected = activeTab,
-                        labelOf = { it.label },
+                        labelOf = { res.getString(it.labelRes) },
                         onSelect = { activeTab = it },
                         modifier = Modifier.weight(1f),
                     )
                     GlassIconButton(
                         icon = Icons.Outlined.Close,
-                        contentDescription = "Close",
+                        contentDescription = res.getString(R.string.action_close),
                         size = 38.dp,
                         onClick = onDismiss,
                     )
@@ -284,15 +288,15 @@ fun DocumentMenuModal(
                                     GlassTextField(
                                         value = snapshotDraft,
                                         onValueChange = { snapshotDraft = it },
-                                        placeholder = "Snapshot label…",
+                                        placeholder = res.getString(R.string.snapshot_label),
                                         modifier = Modifier.weight(1f),
                                     )
                                     GlassButton(
-                                        label = "Save",
+                                        label = res.getString(R.string.action_save),
                                         primary = true,
                                         height = 40.dp,
                                         onClick = {
-                                            val label = snapshotDraft.trim().ifEmpty { "Snapshot" }
+                                            val label = snapshotDraft.trim().ifEmpty { res.getString(R.string.snapshot) }
                                             snapshotDraft = ""
                                             showingSnapshotInput = false
                                             onSaveSnapshot(label)
@@ -301,14 +305,14 @@ fun DocumentMenuModal(
                                 }
                             } else {
                                 GlassMenuRow(
-                                    title = "Save Named Snapshot",
+                                    title = res.getString(R.string.save_named_snapshot),
                                     icon = Icons.Outlined.BookmarkAdd,
                                     onClick = { showingSnapshotInput = true },
                                 )
                             }
 
                             GlassMenuRow(
-                                title = "Version History",
+                                title = res.getString(R.string.version_history),
                                 detail = "${state.history.size}",
                                 icon = Icons.Outlined.History,
                                 onClick = {
@@ -317,7 +321,7 @@ fun DocumentMenuModal(
                                 },
                             )
                             GlassMenuRow(
-                                title = "Export & Share",
+                                title = res.getString(R.string.export_share),
                                 detail = if (pdfMode != null) "PDF · PNG · SVG" else "PNG · SVG",
                                 icon = Icons.Outlined.Share,
                                 onClick = { activeTab = DocumentModalTab.EXPORT },
@@ -326,7 +330,7 @@ fun DocumentMenuModal(
                             GlassDivider(Modifier.padding(vertical = 4.dp))
 
                             GlassMenuRow(
-                                title = "Fit to View",
+                                title = res.getString(R.string.fit_to_view),
                                 detail = "${(state.cameraZoom * 100).roundToInt()}%",
                                 icon = Icons.Outlined.CenterFocusStrong,
                                 onClick = {
@@ -336,7 +340,7 @@ fun DocumentMenuModal(
                             )
                             if (abs(state.cameraRotationRad) > 0.02f) {
                                 GlassMenuRow(
-                                    title = "Reset Rotation",
+                                    title = res.getString(R.string.reset_rotation),
                                     detail = "0°",
                                     icon = Icons.Outlined.ScreenRotationAlt,
                                     onClick = {
@@ -349,8 +353,8 @@ fun DocumentMenuModal(
                             GlassDivider(Modifier.padding(vertical = 4.dp))
 
                             GlassMenuRow(
-                                title = "App Settings",
-                                detail = "AA, theme, stylus",
+                                title = res.getString(R.string.app_settings),
+                                detail = res.getString(R.string.aa_theme_stylus),
                                 icon = Icons.Outlined.Settings,
                                 onClick = {
                                     onDismiss()
@@ -363,13 +367,13 @@ fun DocumentMenuModal(
                             val bg = doc.meta.background
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    GlassSectionLabel(if (pdfMode != null) "Surround Theme" else "Canvas Theme")
+                                    GlassSectionLabel(if (pdfMode != null) res.getString(R.string.surround_theme) else res.getString(R.string.canvas_theme))
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         GlassChip(
-                                            label = "Follow App (${state.appTheme.label})",
+                                            label = res.getString(R.string.follow_app, res.labelFor(state.appTheme)),
                                             selected = bg.canvasTheme == null && bg.customPaperColorArgb == null,
                                             onClick = {
                                                 onUpdateBackground { it.copy(canvasTheme = null, customPaperColorArgb = null) }
@@ -377,7 +381,7 @@ fun DocumentMenuModal(
                                         )
                                         AppTheme.entries.forEach { t ->
                                             GlassChip(
-                                                label = if (t == AppTheme.BLACK) "Black" else t.label,
+                                                label = if (t == AppTheme.BLACK) res.getString(R.string.black) else res.labelFor(t),
                                                 selected = bg.canvasTheme == t && bg.customPaperColorArgb == null,
                                                 onClick = {
                                                     onUpdateBackground { it.copy(canvasTheme = t, customPaperColorArgb = null) }
@@ -389,14 +393,14 @@ fun DocumentMenuModal(
 
                                 if (pdfMode != null) {
                                     Text(
-                                        text = "Source file: ${pdfMode.source.originalFileName} · ${pdfMode.source.pageCount} page${if (pdfMode.source.pageCount == 1) "" else "s"}. PDF pages always render with their original colors.",
+                                        text = res.getQuantityString(R.plurals.pdf_source, pdfMode.source.pageCount, pdfMode.source.pageCount, pdfMode.source.originalFileName),
                                         color = p.secondary,
                                         fontSize = 12.5.sp,
                                         lineHeight = 18.sp,
                                     )
                                 } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    GlassSectionLabel("Paper Tint")
+                                    GlassSectionLabel(res.getString(R.string.paper_tint))
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -425,14 +429,14 @@ fun DocumentMenuModal(
                                 GlassDivider()
 
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    GlassSectionLabel("Pattern")
+                                    GlassSectionLabel(res.getString(R.string.pattern))
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         BackgroundPattern.entries.forEach { pat ->
                                             GlassChip(
-                                                label = pat.label,
+                                                label = res.labelFor(pat),
                                                 selected = bg.pattern == pat,
                                                 onClick = { onUpdateBackground { it.copy(pattern = pat) } },
                                             )
@@ -446,7 +450,7 @@ fun DocumentMenuModal(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text("Temporarily hide pattern", color = p.text, fontSize = 13.5.sp)
+                                        Text(res.getString(R.string.temporarily_hide_pattern), color = p.text, fontSize = 13.5.sp)
                                         GlassToggle(
                                             checked = state.hidePatternTemporarily,
                                             onCheckedChange = { onToggleHidePattern() },
@@ -459,7 +463,7 @@ fun DocumentMenuModal(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text("Spacing · ${bg.spacingPx.roundToInt()}px", color = p.secondary, fontSize = 11.5.sp)
+                                            Text(res.getString(R.string.pattern_spacing, bg.spacingPx.roundToInt()), color = p.secondary, fontSize = 11.5.sp)
                                             GlassSlider(
                                                 value = bg.spacingPx,
                                                 onValueChange = { v -> onUpdateBackground { it.copy(spacingPx = v) } },
@@ -468,7 +472,7 @@ fun DocumentMenuModal(
                                             )
                                         }
                                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text("Opacity · ${(bg.opacity * 100).roundToInt()}%", color = p.secondary, fontSize = 11.5.sp)
+                                            Text(res.getString(R.string.pattern_opacity, (bg.opacity * 100).roundToInt()), color = p.secondary, fontSize = 11.5.sp)
                                             GlassSlider(
                                                 value = bg.opacity,
                                                 onValueChange = { v -> onUpdateBackground { it.copy(opacity = v) } },
@@ -479,13 +483,13 @@ fun DocumentMenuModal(
                                     }
 
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        GlassSectionLabel("Pattern Color")
+                                        GlassSectionLabel(res.getString(R.string.pattern_color))
                                         Row(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             GlassChip(
-                                                label = "Auto",
+                                                label = res.getString(R.string.action_auto),
                                                 selected = bg.patternColorArgb == null,
                                                 onClick = { onUpdateBackground { it.copy(patternColorArgb = null) } },
                                             )
@@ -517,7 +521,7 @@ fun DocumentMenuModal(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text("Show origin ring", color = p.text, fontSize = 13.5.sp)
+                                        Text(res.getString(R.string.show_origin_ring), color = p.text, fontSize = 13.5.sp)
                                         GlassToggle(
                                             checked = bg.showOriginMarker,
                                             onCheckedChange = { checked -> onUpdateBackground { it.copy(showOriginMarker = checked) } },
@@ -529,19 +533,19 @@ fun DocumentMenuModal(
                         }
 
                         DocumentModalTab.EXPORT -> {
-                            val bgDetail = if (exportTransparent) "Transparent" else "With paper"
+                            val bgDetail = if (exportTransparent) res.getString(R.string.transparent) else res.getString(R.string.with_paper)
                             val pngSizeDetail = when (doc.canvasMode) {
-                                is CanvasMode.Fixed -> "Full res"
-                                is CanvasMode.Pdf -> "Page ${state.currentPdfPageIndex + 1}"
-                                CanvasMode.Infinite -> "Up to 2560px"
+                                is CanvasMode.Fixed -> res.getString(R.string.full_res)
+                                is CanvasMode.Pdf -> res.getString(R.string.pdf_page, state.currentPdfPageIndex + 1)
+                                CanvasMode.Infinite -> res.getString(R.string.up_to_2560px)
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (pdfMode != null) {
                                     val count = pdfMode.source.pageCount
-                                    GlassSectionLabel("Annotated PDF · $count page${if (count == 1) "" else "s"}")
+                                    GlassSectionLabel(res.getQuantityString(R.plurals.annotated_pdf, count, count))
                                     GlassMenuRow(
-                                        title = "Save Annotated PDF…",
-                                        detail = "All pages",
+                                        title = res.getString(R.string.save_annotated_pdf),
+                                        detail = res.getString(R.string.all_pages),
                                         icon = Icons.Outlined.PictureAsPdf,
                                         onClick = {
                                             onDismiss()
@@ -549,7 +553,7 @@ fun DocumentMenuModal(
                                         },
                                     )
                                     GlassMenuRow(
-                                        title = "Share Annotated PDF",
+                                        title = res.getString(R.string.share_annotated_pdf),
                                         detail = "PDF",
                                         icon = Icons.Outlined.Share,
                                         onClick = {
@@ -568,9 +572,9 @@ fun DocumentMenuModal(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                        Text("Transparent background", color = p.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                        Text(res.getString(R.string.transparent_background), color = p.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                                         Text(
-                                            "Omit paper background in exported PNG & SVG.",
+                                            res.getString(R.string.transparent_export_description),
                                             color = p.secondary,
                                             fontSize = 11.5.sp,
                                         )
@@ -582,10 +586,10 @@ fun DocumentMenuModal(
                                 }
 
                                 GlassDivider(Modifier.padding(vertical = 2.dp))
-                                GlassSectionLabel("PNG Image · $pngSizeDetail")
+                                GlassSectionLabel(res.getString(R.string.png_image, pngSizeDetail))
 
                                 GlassMenuRow(
-                                    title = "Save PNG to Photos",
+                                    title = res.getString(R.string.save_png_to_photos),
                                     detail = "Pictures/Drawspace",
                                     icon = Icons.Outlined.PhotoLibrary,
                                     onClick = {
@@ -595,7 +599,7 @@ fun DocumentMenuModal(
                                     },
                                 )
                                 GlassMenuRow(
-                                    title = "Share PNG",
+                                    title = res.getString(R.string.share_png),
                                     detail = bgDetail,
                                     icon = Icons.Outlined.Share,
                                     onClick = {
@@ -606,10 +610,10 @@ fun DocumentMenuModal(
                                 )
 
                                 GlassDivider(Modifier.padding(vertical = 2.dp))
-                                GlassSectionLabel("SVG Vector")
+                                GlassSectionLabel(res.getString(R.string.svg_vector))
 
                                 GlassMenuRow(
-                                    title = "Save SVG…",
+                                    title = res.getString(R.string.save_svg),
                                     detail = bgDetail,
                                     icon = Icons.Outlined.Download,
                                     onClick = {
@@ -619,7 +623,7 @@ fun DocumentMenuModal(
                                     },
                                 )
                                 GlassMenuRow(
-                                    title = "Share SVG",
+                                    title = res.getString(R.string.share_svg),
                                     detail = bgDetail,
                                     icon = Icons.Outlined.Share,
                                     onClick = {
